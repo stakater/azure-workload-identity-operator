@@ -1,0 +1,226 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.18.0
+  name: issuers.workloadidentity.stakater.com
+spec:
+  group: workloadidentity.stakater.com
+  names:
+    kind: Issuer
+    listKind: IssuerList
+    plural: issuers
+    singular: issuer
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.issuerURL
+      name: Issuer URL
+      type: string
+    - jsonPath: .status.conditions[?(@.type=='Ready')].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Issuer is the Schema for the issuers API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: IssuerSpec defines the desired state of Issuer.
+            properties:
+              azureCredentialsSecretRef:
+                description: |-
+                  AzureCredentialsSecretRef specifies the secret containing Azure credentials
+                  The secret must contain: AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_TENANT_ID
+                properties:
+                  name:
+                    description: Name is the name of the secret
+                    type: string
+                  namespace:
+                    description: Namespace is the namespace of the secret (defaults
+                      to the same namespace as the Issuer)
+                    type: string
+                required:
+                - name
+                type: object
+              azureLocation:
+                description: AzureLocation specifies the Azure location/region for
+                  resources
+                type: string
+              azureResourceGroup:
+                description: |-
+                  AzureResourceGroup specifies the Azure resource group for storage account and blob creation
+                  Can be a plain value or reference a secret key
+                properties:
+                  secretRef:
+                    description: SecretRef is a reference to a secret key
+                    properties:
+                      key:
+                        description: Key is the key in the secret data
+                        type: string
+                      name:
+                        description: Name is the name of the secret
+                        type: string
+                      namespace:
+                        description: Namespace is the namespace of the secret (defaults
+                          to the same namespace as the Issuer)
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                  value:
+                    description: Value is the plain text value
+                    type: string
+                type: object
+              azureSubscriptionID:
+                description: |-
+                  AzureSubscriptionID specifies the Azure subscription ID
+                  Can be a plain value or reference a secret key
+                properties:
+                  secretRef:
+                    description: SecretRef is a reference to a secret key
+                    properties:
+                      key:
+                        description: Key is the key in the secret data
+                        type: string
+                      name:
+                        description: Name is the name of the secret
+                        type: string
+                      namespace:
+                        description: Namespace is the namespace of the secret (defaults
+                          to the same namespace as the Issuer)
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                  value:
+                    description: Value is the plain text value
+                    type: string
+                type: object
+              blobContainerName:
+                description: BlobContainerName specifies the name of the blob container
+                  for storing OIDC documents
+                type: string
+              creationPolicy:
+                default: override
+                description: CreationPolicy specifies how to handle resource creation
+                  (override or replace)
+                enum:
+                - override
+                - replace
+                type: string
+              deletionPolicy:
+                default: remove
+                description: DeletionPolicy specifies how to handle resource deletion
+                  (remove or keep)
+                enum:
+                - remove
+                - keep
+                type: string
+              serviceAccountSigningKeySecretRef:
+                description: ServiceAccountSigningKeySecretRef specifies the secret
+                  containing the service account signing private key
+                properties:
+                  key:
+                    description: Key is the key in the secret data
+                    type: string
+                  name:
+                    description: Name is the name of the secret
+                    type: string
+                  namespace:
+                    description: Namespace is the namespace of the secret (defaults
+                      to the same namespace as the Issuer)
+                    type: string
+                required:
+                - key
+                - name
+                type: object
+              storageAccountName:
+                description: StorageAccountName specifies the name of the Azure storage
+                  account (will be created if not exists)
+                type: string
+            required:
+            - azureCredentialsSecretRef
+            - azureLocation
+            - azureResourceGroup
+            - azureSubscriptionID
+            - blobContainerName
+            - serviceAccountSigningKeySecretRef
+            - storageAccountName
+            type: object
+          status:
+            description: IssuerStatus defines the observed state of Issuer.
+            properties:
+              azureResourcesCreated:
+                description: AzureResourcesCreated tracks the Azure resources created
+                  by this issuer
+                items:
+                  type: string
+                type: array
+              conditions:
+                description: Conditions represent the latest available observations
+                  of the issuer's state
+                items:
+                  description: IssuerCondition describes the state of the issuer at
+                    a certain point
+                  properties:
+                    lastTransitionTime:
+                      description: Last time the condition transitioned from one status
+                        to another
+                      format: date-time
+                      type: string
+                    message:
+                      description: A human readable message indicating details about
+                        the transition
+                      type: string
+                    reason:
+                      description: The reason for the condition's last transition
+                      type: string
+                    status:
+                      description: Status of the condition, one of True, False, Unknown
+                      type: string
+                    type:
+                      description: Type of issuer condition
+                      type: string
+                  required:
+                  - status
+                  - type
+                  type: object
+                type: array
+              issuerURL:
+                description: IssuerURL is the generated OIDC issuer URL
+                type: string
+              observedGeneration:
+                description: ObservedGeneration reflects the generation of the most
+                  recently observed Issuer
+                format: int64
+                type: integer
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
