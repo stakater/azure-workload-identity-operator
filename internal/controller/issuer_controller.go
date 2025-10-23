@@ -206,19 +206,20 @@ func (rc *issuerReconcileContext) handleReconciliation() (ctrl.Result, error) {
 		return ctrl.Result{}, err
 	}
 
-	// Add resource group to the list (not created by us, but we use it)
-	allResources = append([]wi.AzureResource{
-		{
-			Type:          utils.AzureResourceTypeResourceGroup,
-			Name:          rc.config.ResourceGroup,
-			ResourceGroup: rc.config.ResourceGroup,
-			Location:      rc.config.Location,
-		},
-	}, allResources...)
-
 	rc.issuer.Status.IssuerURL = issuerURL
 	rc.issuer.Status.ObservedGeneration = rc.issuer.Generation
 	rc.issuer.Status.AzureResourcesCreated = allResources
+
+	// Step 5: Update OpenShift Authentication resource if running on OpenShift
+	rc.log.Info("Updating OpenShift Authentication resource")
+	if err := utils.UpdateOpenShiftAuthenticationIssuer(rc.ctx, rc.reconciler.Client, issuerURL); err != nil {
+		rc.log.Error(err, "Failed to update OpenShift Authentication resource")
+		rc.reconciler.updateIssuerCondition(rc.issuer, wi.IssuerConditionAuthenticationUpdated, metav1.ConditionFalse, "AuthenticationUpdateFailed", err.Error())
+		// Don't return error - continue with issuer creation even if Authentication update fails
+	} else {
+		rc.log.Info("Successfully updated OpenShift Authentication resource")
+		rc.reconciler.updateIssuerCondition(rc.issuer, wi.IssuerConditionAuthenticationUpdated, metav1.ConditionTrue, "AuthenticationUpdated", "OpenShift Authentication resource updated successfully")
+	}
 
 	// Update Ready condition
 	rc.reconciler.updateIssuerCondition(rc.issuer, wi.IssuerConditionReady, metav1.ConditionTrue, "IssuerReady", "Issuer is ready")
@@ -268,6 +269,17 @@ func (rc *issuerReconcileContext) handleDeletion() (ctrl.Result, error) {
 		// Update condition to reflect successful cleanup
 		rc.reconciler.updateIssuerCondition(rc.issuer, wi.IssuerConditionReady, metav1.ConditionFalse, "CleanupCompleted", "Azure resources cleaned up successfully")
 		rc.reconciler.Status().Update(rc.ctx, rc.issuer)
+	}
+
+	// Restore OpenShift Authentication resource if running on OpenShift
+	rc.log.Info("Restoring OpenShift Authentication resource to default")
+	if err := utils.RestoreOpenShiftAuthenticationIssuer(rc.ctx, rc.reconciler.Client); err != nil {
+		rc.log.Error(err, "Failed to restore OpenShift Authentication resource")
+		rc.reconciler.updateIssuerCondition(rc.issuer, wi.IssuerConditionAuthenticationUpdated, metav1.ConditionFalse, "AuthenticationRestoreFailed", err.Error())
+		// Don't return error - continue with deletion even if Authentication restore fails
+	} else {
+		rc.log.Info("Successfully restored OpenShift Authentication resource")
+		rc.reconciler.updateIssuerCondition(rc.issuer, wi.IssuerConditionAuthenticationUpdated, metav1.ConditionTrue, "AuthenticationRestored", "OpenShift Authentication resource restored to default")
 	}
 
 	// Remove finalizer to allow deletion to proceed
