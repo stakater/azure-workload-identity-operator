@@ -108,7 +108,7 @@ func TestAzureE2E_Scenarios(t *testing.T) {
 	}
 
 	// ensure RG exists
-	if err := client.CreateOrUpdateResourceGroup(ctx, rg, loc); err != nil {
+	if err := client.CreateOrUpdateResourceGroupWithTags(ctx, rg, loc, "test-issuer", "default"); err != nil {
 		t.Fatalf("create rg: %v", err)
 	}
 
@@ -136,10 +136,10 @@ func TestAzureE2E_Scenarios(t *testing.T) {
 			CreationPolicy:     CreationPolicyReplace,
 		}
 
-		if err := client.CreateStorageAccount(ctx, config); err != nil {
+		if err := client.CreateStorageAccount(ctx, config, "test-issuer", "default"); err != nil {
 			t.Fatalf("create storage: %v", err)
 		}
-		if err := client.CreateBlobContainer(ctx, rg, acct, container); err != nil {
+		if err := client.CreateBlobContainer(ctx, rg, acct, container, "test-issuer", "default"); err != nil {
 			t.Fatalf("create container: %v", err)
 		}
 
@@ -203,10 +203,10 @@ func TestAzureE2E_Scenarios(t *testing.T) {
 			BlobContainerName:  container,
 			CreationPolicy:     CreationPolicyOverride,
 		}
-		if err := client.CreateStorageAccount(ctx, config); err != nil {
+		if err := client.CreateStorageAccount(ctx, config, "test-issuer", "default"); err != nil {
 			t.Fatalf("update storage with override: %v", err)
 		}
-		if err := client.CreateBlobContainer(ctx, rg, acct, container); err != nil {
+		if err := client.CreateBlobContainer(ctx, rg, acct, container, "test-issuer", "default"); err != nil {
 			t.Fatalf("re-create container: %v", err)
 		}
 		if err := client.UploadContentToBlob(ctx, rg, acct, container, ".well-known/openid-configuration", []byte("{\"issuer\":\"https://override/\"}")); err != nil {

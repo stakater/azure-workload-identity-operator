@@ -49,81 +49,6 @@ spec:
           spec:
             description: IssuerSpec defines the desired state of Issuer.
             properties:
-              azureCredentialsSecretRef:
-                description: |-
-                  AzureCredentialsSecretRef specifies the secret containing Azure credentials
-                  The secret must contain: AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_TENANT_ID
-                properties:
-                  name:
-                    description: Name is the name of the secret
-                    type: string
-                  namespace:
-                    description: Namespace is the namespace of the secret (defaults
-                      to the same namespace as the Issuer)
-                    type: string
-                required:
-                - name
-                type: object
-              azureLocation:
-                description: AzureLocation specifies the Azure location/region for
-                  resources
-                type: string
-              azureResourceGroup:
-                description: |-
-                  AzureResourceGroup specifies the Azure resource group for storage account and blob creation
-                  Can be a plain value or reference a secret key
-                properties:
-                  secretRef:
-                    description: SecretRef is a reference to a secret key
-                    properties:
-                      key:
-                        description: Key is the key in the secret data
-                        type: string
-                      name:
-                        description: Name is the name of the secret
-                        type: string
-                      namespace:
-                        description: Namespace is the namespace of the secret (defaults
-                          to the same namespace as the Issuer)
-                        type: string
-                    required:
-                    - key
-                    - name
-                    type: object
-                  value:
-                    description: Value is the plain text value
-                    type: string
-                type: object
-              azureSubscriptionID:
-                description: |-
-                  AzureSubscriptionID specifies the Azure subscription ID
-                  Can be a plain value or reference a secret key
-                properties:
-                  secretRef:
-                    description: SecretRef is a reference to a secret key
-                    properties:
-                      key:
-                        description: Key is the key in the secret data
-                        type: string
-                      name:
-                        description: Name is the name of the secret
-                        type: string
-                      namespace:
-                        description: Namespace is the namespace of the secret (defaults
-                          to the same namespace as the Issuer)
-                        type: string
-                    required:
-                    - key
-                    - name
-                    type: object
-                  value:
-                    description: Value is the plain text value
-                    type: string
-                type: object
-              blobContainerName:
-                description: BlobContainerName specifies the name of the blob container
-                  for storing OIDC documents
-                type: string
               creationPolicy:
                 default: override
                 description: CreationPolicy specifies how to handle resource creation
@@ -140,36 +65,37 @@ spec:
                 - remove
                 - keep
                 type: string
-              serviceAccountSigningKeySecretRef:
-                description: ServiceAccountSigningKeySecretRef specifies the secret
-                  containing the service account signing private key
+              secretSelector:
+                description: |-
+                  SecretSelector selects secrets that contain required configuration
+                  All secrets with this label will be merged to provide: AZURE_TENANT_ID, AZURE_CLIENT_ID,
+                  AZURE_CLIENT_SECRET, AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_LOCATION,
+                  and SERVICE_ACCOUNT_SIGNING_KEY
                 properties:
-                  key:
-                    description: Key is the key in the secret data
-                    type: string
-                  name:
-                    description: Name is the name of the secret
-                    type: string
-                  namespace:
-                    description: Namespace is the namespace of the secret (defaults
-                      to the same namespace as the Issuer)
-                    type: string
+                  keyMappings:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      KeyMappings allows custom key names in secrets
+                      Maps from standard key names to custom key names in secrets
+                      Example: {"AZURE_TENANT_ID": "tenantid"} will look for "tenantid" in secrets
+                      If not specified, uses standard key names:
+                        AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET,
+                        AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_LOCATION,
+                        SERVICE_ACCOUNT_SIGNING_KEY
+                    type: object
+                  matchLabels:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      MatchLabels is a map of {key,value} pairs to match secrets
+                      All secrets matching these labels across all namespaces will be used
+                    type: object
                 required:
-                - key
-                - name
+                - matchLabels
                 type: object
-              storageAccountName:
-                description: StorageAccountName specifies the name of the Azure storage
-                  account (will be created if not exists)
-                type: string
             required:
-            - azureCredentialsSecretRef
-            - azureLocation
-            - azureResourceGroup
-            - azureSubscriptionID
-            - blobContainerName
-            - serviceAccountSigningKeySecretRef
-            - storageAccountName
+            - secretSelector
             type: object
           status:
             description: IssuerStatus defines the observed state of Issuer.
@@ -178,7 +104,33 @@ spec:
                 description: AzureResourcesCreated tracks the Azure resources created
                   by this issuer
                 items:
-                  type: string
+                  description: AzureResource represents an Azure resource created
+                    by the issuer
+                  properties:
+                    location:
+                      description: Location of the resource (for resources that have
+                        location)
+                      type: string
+                    metadata:
+                      additionalProperties:
+                        type: string
+                      description: Additional metadata about the resource
+                      type: object
+                    name:
+                      description: Name of the Azure resource
+                      type: string
+                    resourceGroup:
+                      description: ResourceGroup where the resource is located
+                      type: string
+                    type:
+                      description: Type of the Azure resource (e.g., "ResourceGroup",
+                        "StorageAccount", "BlobContainer")
+                      type: string
+                  required:
+                  - name
+                  - resourceGroup
+                  - type
+                  type: object
                 type: array
               conditions:
                 description: Conditions represent the latest available observations

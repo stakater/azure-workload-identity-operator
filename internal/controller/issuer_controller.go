@@ -18,8 +18,10 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -28,10 +30,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	workloadidentityv1alpha1 "github.com/stakater/workload-identity-operator/api/v1alpha1"
+	wi "github.com/stakater/workload-identity-operator/api/v1alpha1"
 	"github.com/stakater/workload-identity-operator/internal/utils"
 )
 
@@ -45,11 +49,22 @@ type IssuerReconciler struct {
 	Scheme *runtime.Scheme
 }
 
+// issuerReconcileContext holds the context for a single reconciliation
+// This avoids passing multiple parameters around
+type issuerReconcileContext struct {
+	reconciler  *IssuerReconciler
+	ctx         context.Context
+	issuer      *wi.Issuer
+	config      *utils.IssuerConfig
+	azureClient *utils.AzureClient
+	log         logr.Logger
+}
+
 // +kubebuilder:rbac:groups=workloadidentity.stakater.com,resources=issuers,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=workloadidentity.stakater.com,resources=issuers/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=workloadidentity.stakater.com,resources=issuers/finalizers,verbs=update
 
-// RBAC for secrets (Azure credentials and SA signing keys)
+// RBAC for secrets (can be in any namespace - controlled by label selector)
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 
 // RBAC for OpenShift cluster authentication resource
@@ -61,7 +76,7 @@ func (r *IssuerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	log.Info("Reconciling Issuer", "namespace", req.Namespace, "name", req.Name)
 
 	// Fetch the Issuer instance
-	issuer := &workloadidentityv1alpha1.Issuer{}
+	issuer := &wi.Issuer{}
 	if err := r.Get(ctx, req.NamespacedName, issuer); err != nil {
 		if errors.IsNotFound(err) {
 			log.Info("Issuer resource not found. Ignoring since object must be deleted.")
@@ -69,11 +84,6 @@ func (r *IssuerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		log.Error(err, "Failed to get Issuer")
 		return ctrl.Result{}, err
-	}
-
-	// Handle deletion
-	if issuer.DeletionTimestamp != nil {
-		return r.handleDeletion(ctx, issuer, log)
 	}
 
 	// Add finalizer if not present
@@ -86,233 +96,238 @@ func (r *IssuerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{Requeue: true}, nil
 	}
 
-	// Handle normal reconciliation
-	return r.handleReconciliation(ctx, issuer, log)
-}
-
-// handleReconciliation handles the normal reconciliation of an Issuer resource
-func (r *IssuerReconciler) handleReconciliation(ctx context.Context, issuer *workloadidentityv1alpha1.Issuer, log logr.Logger) (ctrl.Result, error) {
-	log.Info("Handling Issuer reconciliation", "name", issuer.Name)
-
-	// Step 1: Load Azure credentials from the secret
-	log.Info("Loading Azure credentials from secret")
-	azureCreds, err := utils.GetAzureCredentials(ctx, r.Client, issuer)
+	// Load configuration and initialize Azure client
+	// This is done once here and passed to both creation and deletion handlers
+	log.Info("Loading configuration from labeled secrets")
+	config, err := utils.GetIssuerConfig(ctx, r.Client, issuer)
 	if err != nil {
-		log.Error(err, "Failed to load Azure credentials")
-		r.updateIssuerCondition(issuer, workloadidentityv1alpha1.IssuerConditionReady, metav1.ConditionFalse, "CredentialsLoadFailed", err.Error())
+		log.Error(err, "Failed to load configuration - waiting for secret changes")
+		r.updateIssuerCondition(issuer, wi.IssuerConditionReady, metav1.ConditionFalse, "ConfigLoadFailed", err.Error())
+		// Update status to reflect the error
+		if statusErr := r.Status().Update(ctx, issuer); statusErr != nil {
+			log.Error(statusErr, "Failed to update status after config load failure")
+		}
+		// Return error WITHOUT requeue - we'll reconcile when secrets change
 		return ctrl.Result{}, err
 	}
-	log.Info("Successfully loaded Azure credentials", "tenantID", azureCreds.TenantID, "clientID", azureCreds.ClientID)
+	log.Info("Successfully loaded configuration", "tenantID", config.TenantID, "clientID", config.ClientID, "resourceGroup", config.ResourceGroup, "location", config.Location)
 
-	// Step 2: Resolve Azure metadata (resource group, subscription ID) from ValueOrSecretRef
-	log.Info("Resolving Azure resource group")
-	resourceGroup, err := utils.ResolveValueOrSecretRef(ctx, r.Client, issuer, issuer.Spec.AzureResourceGroup)
-	if err != nil {
-		log.Error(err, "Failed to resolve Azure resource group")
-		r.updateIssuerCondition(issuer, workloadidentityv1alpha1.IssuerConditionReady, metav1.ConditionFalse, "ResourceGroupResolveFailed", err.Error())
-		return ctrl.Result{}, err
-	}
-	log.Info("Successfully resolved Azure resource group", "resourceGroup", resourceGroup)
-
-	log.Info("Resolving Azure subscription ID")
-	subscriptionID, err := utils.ResolveValueOrSecretRef(ctx, r.Client, issuer, issuer.Spec.AzureSubscriptionID)
-	if err != nil {
-		log.Error(err, "Failed to resolve Azure subscription ID")
-		r.updateIssuerCondition(issuer, workloadidentityv1alpha1.IssuerConditionReady, metav1.ConditionFalse, "SubscriptionIDResolveFailed", err.Error())
-		return ctrl.Result{}, err
-	}
-	log.Info("Successfully resolved Azure subscription ID", "subscriptionID", subscriptionID)
-
-	// Step 3: Create Azure client
+	// Initialize Azure client
 	log.Info("Creating Azure client")
 	azureClient, err := utils.NewAzureClient(
-		azureCreds.TenantID,
-		azureCreds.ClientID,
-		azureCreds.ClientSecret,
-		subscriptionID,
+		config.TenantID,
+		config.ClientID,
+		config.ClientSecret,
+		config.SubscriptionID,
 	)
 	if err != nil {
-		log.Error(err, "Failed to create Azure client")
-		r.updateIssuerCondition(issuer, workloadidentityv1alpha1.IssuerConditionReady, metav1.ConditionFalse, "AzureClientCreationFailed", err.Error())
+		log.Error(err, "Failed to create Azure client - waiting for secret changes")
+		r.updateIssuerCondition(issuer, wi.IssuerConditionReady, metav1.ConditionFalse, "AzureClientCreationFailed", err.Error())
+		// Update status to reflect the error
+		if statusErr := r.Status().Update(ctx, issuer); statusErr != nil {
+			log.Error(statusErr, "Failed to update status after Azure client creation failure")
+		}
+		// Return error WITHOUT requeue - likely a credentials issue, wait for secret update
 		return ctrl.Result{}, err
 	}
 	log.Info("Successfully created Azure client")
 
-	// Step 3: Create Azure resources (storage account, blob container)
-	log.Info("Creating Azure resources", "resourceGroup", resourceGroup, "storageAccount", issuer.Spec.StorageAccountName)
+	// Create reconciliation context
+	rc := &issuerReconcileContext{
+		reconciler:  r,
+		ctx:         ctx,
+		issuer:      issuer,
+		config:      config,
+		azureClient: azureClient,
+		log:         log,
+	}
+
+	// Handle deletion or normal reconciliation
+	if issuer.DeletionTimestamp != nil {
+		return rc.handleDeletion()
+	}
+
+	return rc.handleReconciliation()
+}
+
+// handleReconciliation handles the normal reconciliation of an Issuer resource
+func (rc *issuerReconcileContext) handleReconciliation() (ctrl.Result, error) {
+	rc.log.Info("Handling Issuer reconciliation", "name", rc.issuer.Name)
+
+	// Step 1: Generate storage account name and use fixed blob container name
+	// Storage account name: wi<issuer-name> (truncated to 24 chars, lowercase alphanumeric only)
+	storageAccountName := utils.DefaultStorageAccountName
+	blobContainerName := "$web" // Use static website container
+	rc.log.Info("Generated storage account name", "storageAccountName", storageAccountName, "blobContainerName", blobContainerName)
+
+	// Step 2: Create Azure resources (storage account, blob container)
+	rc.log.Info("Creating Azure resources", "resourceGroup", rc.config.ResourceGroup, "storageAccount", storageAccountName)
 
 	// Determine creation policy
 	creationPolicy := utils.CreationPolicyOverride
-	if issuer.Spec.CreationPolicy == "replace" {
+	if rc.issuer.Spec.CreationPolicy == "replace" {
 		creationPolicy = utils.CreationPolicyReplace
 	}
 
 	storageConfig := utils.StorageConfig{
-		StorageAccountName: issuer.Spec.StorageAccountName,
-		ResourceGroup:      resourceGroup,
-		Location:           issuer.Spec.AzureLocation,
-		BlobContainerName:  issuer.Spec.BlobContainerName,
+		StorageAccountName: storageAccountName,
+		ResourceGroup:      rc.config.ResourceGroup,
+		Location:           rc.config.Location,
+		BlobContainerName:  blobContainerName,
 		CreationPolicy:     creationPolicy,
 	}
 
-	issuerURL, err := azureClient.CreateIssuerResources(ctx, storageConfig)
+	issuerURL, err := rc.azureClient.CreateIssuerResources(rc.ctx, storageConfig, rc.issuer.Name, rc.issuer.Namespace)
 	if err != nil {
-		log.Error(err, "Failed to create Azure resources")
-		r.updateIssuerCondition(issuer, workloadidentityv1alpha1.IssuerConditionAzureResourcesCreated, metav1.ConditionFalse, "ResourceCreationFailed", err.Error())
+		rc.log.Error(err, "Failed to create Azure resources")
+		rc.reconciler.updateIssuerCondition(rc.issuer, wi.IssuerConditionAzureResourcesCreated, metav1.ConditionFalse, "ResourceCreationFailed", err.Error())
 		return ctrl.Result{}, err
 	}
-	log.Info("Successfully created Azure resources", "issuerURL", issuerURL)
+	rc.log.Info("Successfully created Azure resources", "issuerURL", issuerURL)
 
 	// Update condition for Azure resources created
-	r.updateIssuerCondition(issuer, workloadidentityv1alpha1.IssuerConditionAzureResourcesCreated, metav1.ConditionTrue, "ResourcesCreated", "Azure resources created successfully")
+	rc.reconciler.updateIssuerCondition(rc.issuer, wi.IssuerConditionAzureResourcesCreated, metav1.ConditionTrue, "ResourcesCreated", "Azure resources created successfully")
 
-	// Step 4: Update issuer status with the issuer URL
-	issuer.Status.IssuerURL = issuerURL
-	issuer.Status.ObservedGeneration = issuer.Generation
-	issuer.Status.AzureResourcesCreated = []string{
-		resourceGroup,
-		issuer.Spec.StorageAccountName,
-		issuer.Spec.BlobContainerName,
+	// Step 3: Generate and upload OIDC documents
+	rc.log.Info("Generating and uploading OIDC documents")
+	if err := rc.generateAndUploadOIDCDocuments(issuerURL, storageAccountName, blobContainerName); err != nil {
+		rc.log.Error(err, "Failed to generate and upload OIDC documents")
+		rc.reconciler.updateIssuerCondition(rc.issuer, wi.IssuerConditionReady, metav1.ConditionFalse, "OIDCDocumentUploadFailed", err.Error())
+		return ctrl.Result{}, err
 	}
+	rc.log.Info("Successfully generated and uploaded OIDC documents")
 
-	// Update Ready condition
-	r.updateIssuerCondition(issuer, workloadidentityv1alpha1.IssuerConditionReady, metav1.ConditionTrue, "IssuerReady", "Issuer is ready")
-
-	// Update status
-	if err := r.Status().Update(ctx, issuer); err != nil {
-		log.Error(err, "Failed to update Issuer status")
+	// Step 4: Query and update issuer status with all resources created by the operator
+	rc.log.Info("Querying all resources created by the operator for this issuer")
+	allResources, err := rc.azureClient.QueryResourcesByIssuer(rc.ctx, rc.issuer.Name, rc.issuer.Namespace)
+	if err != nil {
+		rc.log.Error(err, "Failed to query resources created by the operator")
+		rc.reconciler.updateIssuerCondition(rc.issuer, wi.IssuerConditionReady, metav1.ConditionFalse, "ResourceQueryFailed", err.Error())
 		return ctrl.Result{}, err
 	}
 
-	log.Info("Successfully reconciled Issuer", "issuerURL", issuerURL)
+	// Add resource group to the list (not created by us, but we use it)
+	allResources = append([]wi.AzureResource{
+		{
+			Type:          utils.AzureResourceTypeResourceGroup,
+			Name:          rc.config.ResourceGroup,
+			ResourceGroup: rc.config.ResourceGroup,
+			Location:      rc.config.Location,
+		},
+	}, allResources...)
+
+	rc.issuer.Status.IssuerURL = issuerURL
+	rc.issuer.Status.ObservedGeneration = rc.issuer.Generation
+	rc.issuer.Status.AzureResourcesCreated = allResources
+
+	// Update Ready condition
+	rc.reconciler.updateIssuerCondition(rc.issuer, wi.IssuerConditionReady, metav1.ConditionTrue, "IssuerReady", "Issuer is ready")
+
+	// Update status
+	if err := rc.reconciler.Status().Update(rc.ctx, rc.issuer); err != nil {
+		rc.log.Error(err, "Failed to update Issuer status")
+		return ctrl.Result{}, err
+	}
+
+	rc.log.Info("Successfully reconciled Issuer", "issuerURL", issuerURL)
 	return ctrl.Result{}, nil
 }
 
 // handleDeletion handles the deletion of an Issuer resource
-func (r *IssuerReconciler) handleDeletion(ctx context.Context, issuer *workloadidentityv1alpha1.Issuer, log logr.Logger) (ctrl.Result, error) {
-	log.Info("Handling Issuer deletion", "name", issuer.Name)
+func (rc *issuerReconcileContext) handleDeletion() (ctrl.Result, error) {
+	rc.log.Info("Handling Issuer deletion", "name", rc.issuer.Name)
 
 	// Check if finalizer is present
-	if !controllerutil.ContainsFinalizer(issuer, issuerFinalizer) {
+	if !controllerutil.ContainsFinalizer(rc.issuer, issuerFinalizer) {
 		// Finalizer already removed, nothing to do
 		return ctrl.Result{}, nil
 	}
 
 	// Check deletion policy
-	if issuer.Spec.DeletionPolicy == "keep" {
-		log.Info("Deletion policy is 'keep', skipping Azure resource cleanup")
+	if rc.issuer.Spec.DeletionPolicy == "keep" {
+		rc.log.Info("Deletion policy is 'keep', skipping Azure resource cleanup")
 		// Remove finalizer without cleaning up Azure resources
-		controllerutil.RemoveFinalizer(issuer, issuerFinalizer)
-		if err := r.Update(ctx, issuer); err != nil {
-			log.Error(err, "Failed to remove finalizer")
+		controllerutil.RemoveFinalizer(rc.issuer, issuerFinalizer)
+		if err := rc.reconciler.Update(rc.ctx, rc.issuer); err != nil {
+			rc.log.Error(err, "Failed to remove finalizer")
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, nil
 	}
 
-	// Load Azure credentials for cleanup
-	log.Info("Loading Azure credentials for cleanup")
-	azureCreds, err := utils.GetAzureCredentials(ctx, r.Client, issuer)
-	if err != nil {
-		log.Error(err, "Failed to load Azure credentials for cleanup")
-		// Update condition to reflect the error
-		r.updateIssuerCondition(issuer, workloadidentityv1alpha1.IssuerConditionReady, metav1.ConditionFalse, "CleanupFailed", "Failed to load Azure credentials for cleanup")
-		r.Status().Update(ctx, issuer)
-		// Still remove finalizer to allow deletion to proceed
-		controllerutil.RemoveFinalizer(issuer, issuerFinalizer)
-		if err := r.Update(ctx, issuer); err != nil {
-			log.Error(err, "Failed to remove finalizer")
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{}, nil
-	}
+	// Clean up all Azure resources created by the operator for this issuer
+	rc.log.Info("Cleaning up all Azure resources created by the operator for this issuer")
 
-	// Resolve subscription ID for cleanup
-	log.Info("Resolving Azure subscription ID for cleanup")
-	subscriptionID, err := utils.ResolveValueOrSecretRef(ctx, r.Client, issuer, issuer.Spec.AzureSubscriptionID)
-	if err != nil {
-		log.Error(err, "Failed to resolve Azure subscription ID for cleanup")
+	if err := rc.azureClient.DeleteResourcesByIssuer(rc.ctx, rc.issuer.Name, rc.issuer.Namespace); err != nil {
+		rc.log.Error(err, "Failed to delete Azure resources")
 		// Update condition to reflect the error but still proceed with finalizer removal
-		r.updateIssuerCondition(issuer, workloadidentityv1alpha1.IssuerConditionReady, metav1.ConditionFalse, "CleanupFailed", "Failed to resolve subscription ID for cleanup")
-		r.Status().Update(ctx, issuer)
-		// Still remove finalizer to allow deletion to proceed
-		controllerutil.RemoveFinalizer(issuer, issuerFinalizer)
-		if err := r.Update(ctx, issuer); err != nil {
-			log.Error(err, "Failed to remove finalizer")
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{}, nil
-	}
-
-	// Create Azure client for cleanup
-	log.Info("Creating Azure client for cleanup")
-	azureClient, err := utils.NewAzureClient(
-		azureCreds.TenantID,
-		azureCreds.ClientID,
-		azureCreds.ClientSecret,
-		subscriptionID,
-	)
-	if err != nil {
-		log.Error(err, "Failed to create Azure client for cleanup")
-		// Update condition to reflect the error
-		r.updateIssuerCondition(issuer, workloadidentityv1alpha1.IssuerConditionReady, metav1.ConditionFalse, "CleanupFailed", "Failed to create Azure client for cleanup")
-		r.Status().Update(ctx, issuer)
-		// Still remove finalizer to allow deletion to proceed
-		controllerutil.RemoveFinalizer(issuer, issuerFinalizer)
-		if err := r.Update(ctx, issuer); err != nil {
-			log.Error(err, "Failed to remove finalizer")
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{}, nil
-	}
-
-	// Resolve resource group for cleanup
-	log.Info("Resolving Azure resource group for cleanup")
-	resourceGroup, err := utils.ResolveValueOrSecretRef(ctx, r.Client, issuer, issuer.Spec.AzureResourceGroup)
-	if err != nil {
-		log.Error(err, "Failed to resolve Azure resource group for cleanup")
-		// Update condition to reflect the error but still proceed with finalizer removal
-		r.updateIssuerCondition(issuer, workloadidentityv1alpha1.IssuerConditionReady, metav1.ConditionFalse, "CleanupFailed", "Failed to resolve resource group for cleanup")
-		r.Status().Update(ctx, issuer)
-		// Still remove finalizer to allow deletion to proceed
-		controllerutil.RemoveFinalizer(issuer, issuerFinalizer)
-		if err := r.Update(ctx, issuer); err != nil {
-			log.Error(err, "Failed to remove finalizer")
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{}, nil
-	}
-
-	// Clean up Azure resources
-	log.Info("Cleaning up Azure resources", "resourceGroup", resourceGroup, "storageAccount", issuer.Spec.StorageAccountName)
-
-	err = azureClient.DeleteIssuerResources(ctx, resourceGroup, issuer.Spec.StorageAccountName)
-	if err != nil {
-		log.Error(err, "Failed to delete Azure resources")
-		// Update condition to reflect the error but still proceed with finalizer removal
-		r.updateIssuerCondition(issuer, workloadidentityv1alpha1.IssuerConditionReady, metav1.ConditionFalse, "CleanupFailed", "Failed to delete Azure resources")
-		r.Status().Update(ctx, issuer)
+		rc.reconciler.updateIssuerCondition(rc.issuer, wi.IssuerConditionReady, metav1.ConditionFalse, "CleanupFailed", "Failed to delete Azure resources")
+		rc.reconciler.Status().Update(rc.ctx, rc.issuer)
 	} else {
-		log.Info("Successfully deleted Azure resources")
+		rc.log.Info("Successfully deleted Azure resources")
 		// Update condition to reflect successful cleanup
-		r.updateIssuerCondition(issuer, workloadidentityv1alpha1.IssuerConditionReady, metav1.ConditionFalse, "CleanupCompleted", "Azure resources cleaned up successfully")
-		r.Status().Update(ctx, issuer)
+		rc.reconciler.updateIssuerCondition(rc.issuer, wi.IssuerConditionReady, metav1.ConditionFalse, "CleanupCompleted", "Azure resources cleaned up successfully")
+		rc.reconciler.Status().Update(rc.ctx, rc.issuer)
 	}
 
 	// Remove finalizer to allow deletion to proceed
-	log.Info("Removing finalizer")
-	controllerutil.RemoveFinalizer(issuer, issuerFinalizer)
-	if err := r.Update(ctx, issuer); err != nil {
-		log.Error(err, "Failed to remove finalizer")
+	rc.log.Info("Removing finalizer")
+	controllerutil.RemoveFinalizer(rc.issuer, issuerFinalizer)
+	if err := rc.reconciler.Update(rc.ctx, rc.issuer); err != nil {
+		rc.log.Error(err, "Failed to remove finalizer")
 		return ctrl.Result{}, err
 	}
 
-	log.Info("Successfully completed Issuer deletion")
+	rc.log.Info("Successfully completed Issuer deletion")
 	return ctrl.Result{}, nil
 }
 
+// generateAndUploadOIDCDocuments generates and uploads the OIDC discovery document and JWKS
+func (rc *issuerReconcileContext) generateAndUploadOIDCDocuments(issuerURL, storageAccountName, blobContainerName string) error {
+	// Generate discovery document
+	rc.log.Info("Generating OIDC discovery document")
+	discoveryJSON, err := utils.GenerateDiscoveryJSON(issuerURL)
+	if err != nil {
+		return fmt.Errorf("failed to generate discovery document: %w", err)
+	}
+
+	// Generate public key from private key
+	rc.log.Info("Generating public key from private key")
+	publicKeyPEM, err := utils.GenerateIssuerPublicKey(rc.ctx, rc.config)
+	if err != nil {
+		return fmt.Errorf("failed to generate public key: %w", err)
+	}
+
+	// Generate JWKS document
+	rc.log.Info("Generating JWKS document")
+	jwksJSON, err := utils.GenerateJWKSJSONFromPEM(rc.ctx, publicKeyPEM)
+	if err != nil {
+		return fmt.Errorf("failed to generate JWKS document: %w", err)
+	}
+
+	// Upload discovery document
+	rc.log.Info("Uploading OIDC discovery document")
+	discoveryPath := ".well-known/openid-configuration"
+	if err := rc.azureClient.UploadContentToBlob(rc.ctx, rc.config.ResourceGroup, storageAccountName, blobContainerName, discoveryPath, []byte(discoveryJSON)); err != nil {
+		return fmt.Errorf("failed to upload discovery document: %w", err)
+	}
+
+	// Upload JWKS document
+	rc.log.Info("Uploading JWKS document")
+	jwksPath := "openid/v1/jwks"
+	if err := rc.azureClient.UploadContentToBlob(rc.ctx, rc.config.ResourceGroup, storageAccountName, blobContainerName, jwksPath, []byte(jwksJSON)); err != nil {
+		return fmt.Errorf("failed to upload JWKS document: %w", err)
+	}
+
+	rc.log.Info("Successfully uploaded OIDC documents",
+		"discoveryURL", fmt.Sprintf("https://%s.blob.core.windows.net/%s/%s", storageAccountName, blobContainerName, discoveryPath),
+		"jwksURL", fmt.Sprintf("https://%s.blob.core.windows.net/%s/%s", storageAccountName, blobContainerName, jwksPath))
+
+	return nil
+}
+
 // updateIssuerCondition updates a condition in the issuer status
-func (r *IssuerReconciler) updateIssuerCondition(issuer *workloadidentityv1alpha1.Issuer, conditionType workloadidentityv1alpha1.IssuerConditionType, status metav1.ConditionStatus, reason, message string) {
+func (r *IssuerReconciler) updateIssuerCondition(issuer *wi.Issuer, conditionType wi.IssuerConditionType, status metav1.ConditionStatus, reason, message string) {
 	now := metav1.Now()
 
 	// Find existing condition
@@ -324,7 +339,7 @@ func (r *IssuerReconciler) updateIssuerCondition(issuer *workloadidentityv1alpha
 		}
 	}
 
-	newCondition := workloadidentityv1alpha1.IssuerCondition{
+	newCondition := wi.IssuerCondition{
 		Type:               conditionType,
 		Status:             status,
 		LastTransitionTime: now,
@@ -347,19 +362,64 @@ func (r *IssuerReconciler) updateIssuerCondition(issuer *workloadidentityv1alpha
 	}
 }
 
+// findIssuersForSecret finds all Issuers that reference a Secret based on label selector
+func (r *IssuerReconciler) findIssuersForSecret(ctx context.Context, secret client.Object) []reconcile.Request {
+	log := logf.FromContext(ctx)
+
+	// List all Issuers
+	issuerList := &wi.IssuerList{}
+	if err := r.List(ctx, issuerList); err != nil {
+		log.Error(err, "Failed to list Issuers for secret mapping")
+		return []reconcile.Request{}
+	}
+
+	var requests []reconcile.Request
+	for _, issuer := range issuerList.Items {
+		// Check if the secret's labels match the issuer's selector
+		if issuer.Spec.SecretSelector == nil {
+			continue
+		}
+
+		// Check if all matchLabels from the selector are present in the secret
+		matches := true
+		for key, value := range issuer.Spec.SecretSelector.MatchLabels {
+			if secretValue, exists := secret.GetLabels()[key]; !exists || secretValue != value {
+				matches = false
+				break
+			}
+		}
+
+		if matches {
+			log.Info("Secret matches Issuer selector, triggering reconciliation",
+				"secret", secret.GetName(),
+				"secretNamespace", secret.GetNamespace(),
+				"issuer", issuer.Name,
+				"issuerNamespace", issuer.Namespace)
+			requests = append(requests, reconcile.Request{
+				NamespacedName: client.ObjectKey{
+					Name:      issuer.Name,
+					Namespace: issuer.Namespace,
+				},
+			})
+		}
+	}
+
+	return requests
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *IssuerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&workloadidentityv1alpha1.Issuer{}, builder.WithPredicates(predicate.Funcs{
+		For(&wi.Issuer{}, builder.WithPredicates(predicate.Funcs{
 			CreateFunc: func(e event.CreateEvent) bool {
 				return true // Always reconcile on creation
 			},
 			UpdateFunc: func(e event.UpdateEvent) bool {
-				oldIssuer, ok := e.ObjectOld.(*workloadidentityv1alpha1.Issuer)
+				oldIssuer, ok := e.ObjectOld.(*wi.Issuer)
 				if !ok {
 					return false
 				}
-				newIssuer, ok := e.ObjectNew.(*workloadidentityv1alpha1.Issuer)
+				newIssuer, ok := e.ObjectNew.(*wi.Issuer)
 				if !ok {
 					return false
 				}
@@ -370,6 +430,55 @@ func (r *IssuerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 				return true // Always reconcile on deletion
 			},
 		})).
+		Watches(
+			&corev1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(r.findIssuersForSecret),
+			builder.WithPredicates(predicate.Funcs{
+				CreateFunc: func(e event.CreateEvent) bool {
+					// Only watch secrets that have labels (potential config secrets)
+					return len(e.Object.GetLabels()) > 0
+				},
+				UpdateFunc: func(e event.UpdateEvent) bool {
+					// Reconcile if secret data or labels changed
+					oldSecret, ok := e.ObjectOld.(*corev1.Secret)
+					if !ok {
+						return false
+					}
+					newSecret, ok := e.ObjectNew.(*corev1.Secret)
+					if !ok {
+						return false
+					}
+
+					// Check if labels changed
+					oldLabels := oldSecret.GetLabels()
+					newLabels := newSecret.GetLabels()
+					if len(oldLabels) != len(newLabels) {
+						return true
+					}
+					for k, v := range oldLabels {
+						if newLabels[k] != v {
+							return true
+						}
+					}
+
+					// Check if data changed
+					if len(oldSecret.Data) != len(newSecret.Data) {
+						return true
+					}
+					for k, v := range oldSecret.Data {
+						if string(newSecret.Data[k]) != string(v) {
+							return true
+						}
+					}
+
+					return false
+				},
+				DeleteFunc: func(e event.DeleteEvent) bool {
+					// Reconcile when a labeled secret is deleted
+					return len(e.Object.GetLabels()) > 0
+				},
+			}),
+		).
 		Named("issuer").
 		Complete(r)
 }

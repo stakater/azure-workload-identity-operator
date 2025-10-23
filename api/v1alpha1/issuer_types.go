@@ -25,36 +25,12 @@ import (
 
 // IssuerSpec defines the desired state of Issuer.
 type IssuerSpec struct {
-	// AzureCredentialsSecretRef specifies the secret containing Azure credentials
-	// The secret must contain: AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_TENANT_ID
+	// SecretSelector selects secrets that contain required configuration
+	// All secrets with this label will be merged to provide: AZURE_TENANT_ID, AZURE_CLIENT_ID,
+	// AZURE_CLIENT_SECRET, AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_LOCATION,
+	// and SERVICE_ACCOUNT_SIGNING_KEY
 	// +kubebuilder:validation:Required
-	AzureCredentialsSecretRef AzureSecretReference `json:"azureCredentialsSecretRef"`
-
-	// ServiceAccountSigningKeySecretRef specifies the secret containing the service account signing private key
-	// +kubebuilder:validation:Required
-	ServiceAccountSigningKeySecretRef SecretReference `json:"serviceAccountSigningKeySecretRef"`
-
-	// AzureResourceGroup specifies the Azure resource group for storage account and blob creation
-	// Can be a plain value or reference a secret key
-	// +kubebuilder:validation:Required
-	AzureResourceGroup ValueOrSecretRef `json:"azureResourceGroup"`
-
-	// AzureSubscriptionID specifies the Azure subscription ID
-	// Can be a plain value or reference a secret key
-	// +kubebuilder:validation:Required
-	AzureSubscriptionID ValueOrSecretRef `json:"azureSubscriptionID"`
-
-	// StorageAccountName specifies the name of the Azure storage account (will be created if not exists)
-	// +kubebuilder:validation:Required
-	StorageAccountName string `json:"storageAccountName"`
-
-	// BlobContainerName specifies the name of the blob container for storing OIDC documents
-	// +kubebuilder:validation:Required
-	BlobContainerName string `json:"blobContainerName"`
-
-	// AzureLocation specifies the Azure location/region for resources
-	// +kubebuilder:validation:Required
-	AzureLocation string `json:"azureLocation"`
+	SecretSelector *SecretSelector `json:"secretSelector"`
 
 	// CreationPolicy specifies how to handle resource creation (override or replace)
 	// +kubebuilder:validation:Enum=override;replace
@@ -67,42 +43,45 @@ type IssuerSpec struct {
 	DeletionPolicy string `json:"deletionPolicy,omitempty"`
 }
 
-// AzureSecretReference represents a reference to an Azure credentials secret
-// The secret must contain AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, and AZURE_TENANT_ID keys
-type AzureSecretReference struct {
-	// Name is the name of the secret
+// SecretSelector selects secrets based on labels across all namespaces
+type SecretSelector struct {
+	// MatchLabels is a map of {key,value} pairs to match secrets
+	// All secrets matching these labels across all namespaces will be used
+	// +kubebuilder:validation:Required
+	MatchLabels map[string]string `json:"matchLabels"`
+
+	// KeyMappings allows custom key names in secrets
+	// Maps from standard key names to custom key names in secrets
+	// Example: {"AZURE_TENANT_ID": "tenantid"} will look for "tenantid" in secrets
+	// If not specified, uses standard key names:
+	//   AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET,
+	//   AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_LOCATION,
+	//   SERVICE_ACCOUNT_SIGNING_KEY
+	// +optional
+	KeyMappings map[string]string `json:"keyMappings,omitempty"`
+}
+
+// AzureResource represents an Azure resource created by the issuer
+type AzureResource struct {
+	// Type of the Azure resource (e.g., "ResourceGroup", "StorageAccount", "BlobContainer")
+	// +kubebuilder:validation:Required
+	Type string `json:"type"`
+
+	// Name of the Azure resource
 	// +kubebuilder:validation:Required
 	Name string `json:"name"`
 
-	// Namespace is the namespace of the secret (defaults to the same namespace as the Issuer)
-	// +optional
-	Namespace string `json:"namespace,omitempty"`
-}
-
-// SecretReference represents a reference to a secret
-type SecretReference struct {
-	// Name is the name of the secret
+	// ResourceGroup where the resource is located
 	// +kubebuilder:validation:Required
-	Name string `json:"name"`
+	ResourceGroup string `json:"resourceGroup"`
 
-	// Namespace is the namespace of the secret (defaults to the same namespace as the Issuer)
+	// Location of the resource (for resources that have location)
 	// +optional
-	Namespace string `json:"namespace,omitempty"`
+	Location string `json:"location,omitempty"`
 
-	// Key is the key in the secret data
-	// +kubebuilder:validation:Required
-	Key string `json:"key"`
-}
-
-// ValueOrSecretRef represents either a plain value or a reference to a secret
-type ValueOrSecretRef struct {
-	// Value is the plain text value
+	// Additional metadata about the resource
 	// +optional
-	Value *string `json:"value,omitempty"`
-
-	// SecretRef is a reference to a secret key
-	// +optional
-	SecretRef *SecretReference `json:"secretRef,omitempty"`
+	Metadata map[string]string `json:"metadata,omitempty"`
 }
 
 // IssuerStatus defines the observed state of Issuer.
@@ -123,7 +102,7 @@ type IssuerStatus struct {
 
 	// AzureResourcesCreated tracks the Azure resources created by this issuer
 	// +optional
-	AzureResourcesCreated []string `json:"azureResourcesCreated,omitempty"`
+	AzureResourcesCreated []AzureResource `json:"azureResourcesCreated,omitempty"`
 }
 
 // IssuerCondition describes the state of the issuer at a certain point

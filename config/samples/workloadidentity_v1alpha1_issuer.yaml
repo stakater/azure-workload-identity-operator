@@ -4,30 +4,27 @@ metadata:
   name: example-issuer
   namespace: workload-identity-operator
 spec:
-  # Azure credentials secret reference
-  # The secret must contain: AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_TENANT_ID
-  azureCredentialsSecretRef:
-    name: azure-credential
-    namespace: workload-identity-operator
+  # Secret selector - searches all namespaces for secrets with these labels
+  # All matching secrets will be merged to provide required configuration
+  # Required keys across all secrets (standard names):
+  #   AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET,
+  #   AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_LOCATION,
+  #   SERVICE_ACCOUNT_SIGNING_KEY
+  secretSelector:
+    matchLabels:
+      app.kubernetes.io/name: workload-identity-operator
+      app.kubernetes.io/component: issuer-config
+      workloadidentity.stakater.com/issuer: example-issuer
+    
+    # Optional: Map standard keys to custom key names in your secrets
+    keyMappings:
+      "SERVICE_ACCOUNT_SIGNING_KEY": "service-account.key"
+      # AZURE_TENANT_ID: "tenantid"
+      # AZURE_CLIENT_ID: "clientid"
+      # AZURE_CLIENT_SECRET: "clientsecret"
   
-  # Service account signing key secret reference
-  # The secret should contain the private key for signing service account tokens
-  serviceAccountSigningKeySecretRef:
-    name: workload-identity-sa-key
-    namespace: workload-identity-operator
-    key: service-account.key
-  
-  # Azure configuration
-  # Can be plain values, secret references, or configmap references
-  azureResourceGroup:
-    value: "workload-identity-operator"
-  azureSubscriptionID:
-    value: "389e3237-7ded-497d-b30c-e116c42428b9"
-  azureLocation: "swedencentral"
-  
-  # Storage configuration
-  storageAccountName: "wiissuer123"
-  blobContainerName: "oidc"
+  # Note: Storage account name is auto-generated as: wi<hash-of-namespace/name>
+  # Blob container is fixed as: $web (for static website hosting)
   
   # Policies
   creationPolicy: "override"  # "override" updates existing resources, "replace" deletes and recreates

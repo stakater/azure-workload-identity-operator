@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
@@ -11,18 +12,17 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armresources"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
-	corev1 "k8s.io/api/core/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workloadidentityv1alpha1 "github.com/stakater/workload-identity-operator/api/v1alpha1"
 )
 
 // AzureClient wraps Azure SDK clients for resource management
 type AzureClient struct {
-	credential          azcore.TokenCredential
-	subscriptionID      string
-	resourceGroupClient *armresources.ResourceGroupsClient
-	storageClient       *armstorage.AccountsClient
+	credential           azcore.TokenCredential
+	subscriptionID       string
+	resourceGroupClient  *armresources.ResourceGroupsClient
+	storageClient        *armstorage.AccountsClient
+	blobContainersClient *armstorage.BlobContainersClient
 }
 
 // AzureCredentials represents Azure authentication credentials
@@ -49,91 +49,6 @@ type StorageConfig struct {
 	CreationPolicy     CreationPolicy
 }
 
-// GetAzureCredentials retrieves Azure credentials from the secret referenced in the Issuer CR.
-// Returns the credentials needed to authenticate with Azure.
-func GetAzureCredentials(ctx context.Context, k8sClient client.Client, issuer *workloadidentityv1alpha1.Issuer) (*AzureCredentials, error) {
-	secretRef := issuer.Spec.AzureCredentialsSecretRef
-	namespace := secretRef.Namespace
-	if namespace == "" {
-		namespace = issuer.Namespace
-	}
-
-	secret := &corev1.Secret{}
-	key := client.ObjectKey{
-		Namespace: namespace,
-		Name:      secretRef.Name,
-	}
-
-	if err := k8sClient.Get(ctx, key, secret); err != nil {
-		return nil, fmt.Errorf("failed to get Azure credentials secret: %w", err)
-	}
-
-	// Extract ClientID
-	clientID, exists := secret.Data["AZURE_CLIENT_ID"]
-	if !exists {
-		return nil, fmt.Errorf("AZURE_CLIENT_ID not found in secret %s/%s", namespace, secretRef.Name)
-	}
-
-	// Extract ClientSecret
-	clientSecret, exists := secret.Data["AZURE_CLIENT_SECRET"]
-	if !exists {
-		return nil, fmt.Errorf("AZURE_CLIENT_SECRET not found in secret %s/%s", namespace, secretRef.Name)
-	}
-
-	// Extract TenantID
-	tenantID, exists := secret.Data["AZURE_TENANT_ID"]
-	if !exists {
-		return nil, fmt.Errorf("AZURE_TENANT_ID not found in secret %s/%s", namespace, secretRef.Name)
-	}
-
-	return &AzureCredentials{
-		ClientID:     string(clientID),
-		ClientSecret: string(clientSecret),
-		TenantID:     string(tenantID),
-	}, nil
-}
-
-// GetSecretValue retrieves a value from a secret
-func GetSecretValue(ctx context.Context, k8sClient client.Client, issuer *workloadidentityv1alpha1.Issuer, secretRef *workloadidentityv1alpha1.SecretReference) (string, error) {
-	namespace := secretRef.Namespace
-	if namespace == "" {
-		namespace = issuer.Namespace
-	}
-
-	secret := &corev1.Secret{}
-	key := client.ObjectKey{
-		Namespace: namespace,
-		Name:      secretRef.Name,
-	}
-
-	if err := k8sClient.Get(ctx, key, secret); err != nil {
-		return "", fmt.Errorf("failed to get secret: %w", err)
-	}
-
-	value, exists := secret.Data[secretRef.Key]
-	if !exists {
-		return "", fmt.Errorf("key %s not found in secret %s/%s", secretRef.Key, namespace, secretRef.Name)
-	}
-
-	return string(value), nil
-}
-
-// ResolveValueOrSecretRef resolves a ValueOrSecretRef to a string value
-// It can resolve from plain value or secret reference
-func ResolveValueOrSecretRef(ctx context.Context, k8sClient client.Client, issuer *workloadidentityv1alpha1.Issuer, valueOrRef workloadidentityv1alpha1.ValueOrSecretRef) (string, error) {
-	// Check if it's a plain value
-	if valueOrRef.Value != nil {
-		return *valueOrRef.Value, nil
-	}
-
-	// Check if it's a secret reference
-	if valueOrRef.SecretRef != nil {
-		return GetSecretValue(ctx, k8sClient, issuer, valueOrRef.SecretRef)
-	}
-
-	return "", fmt.Errorf("no value or secret reference specified")
-}
-
 // NewAzureClient creates a new Azure client using explicit client credentials
 func NewAzureClient(tenantID, clientID, clientSecret, subscriptionID string) (*AzureClient, error) {
 	cred, err := azidentity.NewClientSecretCredential(tenantID, clientID, clientSecret, nil)
@@ -151,21 +66,62 @@ func NewAzureClient(tenantID, clientID, clientSecret, subscriptionID string) (*A
 		return nil, fmt.Errorf("failed to create storage client: %w", err)
 	}
 
+	blobContainersClient, err := armstorage.NewBlobContainersClient(subscriptionID, cred, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create blob containers client: %w", err)
+	}
+
 	return &AzureClient{
-		credential:          cred,
-		subscriptionID:      subscriptionID,
-		resourceGroupClient: resourceGroupClient,
-		storageClient:       storageClient,
+		credential:           cred,
+		subscriptionID:       subscriptionID,
+		resourceGroupClient:  resourceGroupClient,
+		storageClient:        storageClient,
+		blobContainersClient: blobContainersClient,
 	}, nil
 }
 
-// CreateOrUpdateResourceGroup creates or updates a resource group
-func (c *AzureClient) CreateOrUpdateResourceGroup(ctx context.Context, resourceGroupName, location string) error {
-	_, err := c.resourceGroupClient.CreateOrUpdate(ctx, resourceGroupName, armresources.ResourceGroup{
-		Location: to.Ptr(location),
-	}, nil)
+// CreateOrUpdateResourceGroupWithTags creates or updates a resource group with issuer tags
+func (c *AzureClient) CreateOrUpdateResourceGroupWithTags(ctx context.Context, resourceGroupName, location, issuerName, issuerNamespace string) error {
+	// Check if resource group exists
+	rg, err := c.resourceGroupClient.Get(ctx, resourceGroupName, nil)
 	if err != nil {
-		return fmt.Errorf("failed to create/update resource group %s: %w", resourceGroupName, err)
+		// Resource group doesn't exist, create it with tags
+		tags := createResourceTags(issuerName, issuerNamespace, AzureResourceTypeResourceGroup)
+		fmt.Printf("DEBUG: Creating resource group %s with tags: %+v\n", resourceGroupName, tags)
+
+		_, err := c.resourceGroupClient.CreateOrUpdate(ctx, resourceGroupName, armresources.ResourceGroup{
+			Location: to.Ptr(location),
+			Tags:     tags,
+		}, nil)
+		if err != nil {
+			return fmt.Errorf("failed to create resource group %s: %w", resourceGroupName, err)
+		}
+		fmt.Printf("DEBUG: Successfully created resource group %s with tags\n", resourceGroupName)
+		return nil
+	}
+
+	// Resource group exists, check if it has operator tags
+	hasOperatorTags := false
+	if rg.Tags != nil && rg.Tags[TagOperatorManaged] != nil && *rg.Tags[TagOperatorManaged] == "true" {
+		hasOperatorTags = true
+	}
+
+	if hasOperatorTags {
+		// Resource group already has operator tags, no need to update
+		fmt.Printf("DEBUG: Resource group %s already has operator tags, no update needed\n", resourceGroupName)
+		return nil
+	} else {
+		// Resource group exists but has no operator tags, add our tags
+		tags := createResourceTags(issuerName, issuerNamespace, AzureResourceTypeResourceGroup)
+		fmt.Printf("DEBUG: Resource group %s exists but has no operator tags, adding tags: %+v\n", resourceGroupName, tags)
+		_, err = c.resourceGroupClient.CreateOrUpdate(ctx, resourceGroupName, armresources.ResourceGroup{
+			Location: to.Ptr(location),
+			Tags:     tags,
+		}, nil)
+		if err != nil {
+			return fmt.Errorf("failed to update resource group %s with tags: %w", resourceGroupName, err)
+		}
+		fmt.Printf("DEBUG: Successfully updated resource group %s with tags\n", resourceGroupName)
 	}
 	return nil
 }
@@ -203,38 +159,93 @@ func (c *AzureClient) DeleteStorageAccount(ctx context.Context, resourceGroupNam
 	return nil
 }
 
-// CreateStorageAccount creates a storage account with the specified configuration
-func (c *AzureClient) CreateStorageAccount(ctx context.Context, config StorageConfig) error {
-	// Check if storage account exists
-	exists, err := c.StorageAccountExists(ctx, config.ResourceGroup, config.StorageAccountName)
+// CheckStorageAccountNameAvailability checks if a storage account name is available globally
+func (c *AzureClient) CheckStorageAccountNameAvailability(ctx context.Context, storageAccountName string) (bool, error) {
+	response, err := c.storageClient.CheckNameAvailability(ctx, armstorage.AccountCheckNameAvailabilityParameters{
+		Name: to.Ptr(storageAccountName),
+		Type: to.Ptr("Microsoft.Storage/storageAccounts"),
+	}, nil)
 	if err != nil {
-		return fmt.Errorf("failed to check if storage account exists: %w", err)
+		return false, fmt.Errorf("failed to check storage account name availability: %w", err)
 	}
+	return *response.NameAvailable, nil
+}
 
-	// Handle creation policy
-	if config.CreationPolicy == CreationPolicyReplace && exists {
-		err = c.DeleteStorageAccount(ctx, config.ResourceGroup, config.StorageAccountName)
+// FindStorageAccountByName searches for a storage account by name across all resource groups
+func (c *AzureClient) FindStorageAccountByName(ctx context.Context, storageAccountName string) (string, error) {
+	// List all resource groups first
+	rgPager := c.resourceGroupClient.NewListPager(nil)
+	for rgPager.More() {
+		rgPage, err := rgPager.NextPage(ctx)
 		if err != nil {
-			return fmt.Errorf("failed to delete existing storage account: %w", err)
+			return "", fmt.Errorf("failed to list resource groups: %w", err)
 		}
-		exists = false
+
+		for _, rg := range rgPage.Value {
+			if rg.Name == nil {
+				continue
+			}
+
+			// Check if storage account exists in this resource group
+			exists, err := c.StorageAccountExists(ctx, *rg.Name, storageAccountName)
+			if err != nil {
+				continue // Skip this resource group if there's an error
+			}
+			if exists {
+				return *rg.Name, nil // Found it!
+			}
+		}
 	}
 
-	// Create storage account if it doesn't exist
-	if !exists {
-		poller, err := c.storageClient.BeginCreate(ctx, config.ResourceGroup, config.StorageAccountName, armstorage.AccountCreateParameters{
-			Location: to.Ptr(config.Location),
-			Kind:     to.Ptr(armstorage.KindStorageV2),
-			SKU: &armstorage.SKU{
-				Name: to.Ptr(armstorage.SKUNameStandardLRS),
-			},
-			Properties: &armstorage.AccountPropertiesCreateParameters{
-				AccessTier:             to.Ptr(armstorage.AccessTierHot),
-				EnableHTTPSTrafficOnly: to.Ptr(true),
-				AllowBlobPublicAccess:  to.Ptr(true),
-				MinimumTLSVersion:      to.Ptr(armstorage.MinimumTLSVersionTLS12),
-			},
-		}, nil)
+	return "", nil // Not found
+}
+
+// CheckStorageAccountOwnership checks if a storage account was created by the same client ID
+func (c *AzureClient) CheckStorageAccountOwnership(ctx context.Context, resourceGroupName, storageAccountName, issuerName, issuerNamespace string) (bool, error) {
+	// Get storage account properties
+	account, err := c.storageClient.GetProperties(ctx, resourceGroupName, storageAccountName, nil)
+	if err != nil {
+		return false, fmt.Errorf("failed to get storage account properties: %w", err)
+	}
+
+	// Check if the storage account has our tags
+	if account.Tags == nil {
+		return false, nil
+	}
+
+	// Use the same tag matching logic as QueryResourcesByIssuer
+	return c.matchesIssuerTags(account.Tags, issuerName, issuerNamespace), nil
+}
+
+// createStorageAccountParams creates the parameters for storage account creation
+func (c *AzureClient) createStorageAccountParams(config StorageConfig, issuerName, issuerNamespace string) armstorage.AccountCreateParameters {
+	return armstorage.AccountCreateParameters{
+		Location: to.Ptr(config.Location),
+		Kind:     to.Ptr(armstorage.KindStorageV2),
+		SKU: &armstorage.SKU{
+			Name: to.Ptr(armstorage.SKUNameStandardLRS),
+		},
+		Properties: &armstorage.AccountPropertiesCreateParameters{
+			AccessTier:             to.Ptr(armstorage.AccessTierHot),
+			EnableHTTPSTrafficOnly: to.Ptr(true),
+			AllowBlobPublicAccess:  to.Ptr(true),
+			MinimumTLSVersion:      to.Ptr(armstorage.MinimumTLSVersionTLS12),
+		},
+		Tags: createResourceTags(issuerName, issuerNamespace, AzureResourceTypeStorageAccount),
+	}
+}
+
+// CreateStorageAccount creates a storage account with the specified configuration
+func (c *AzureClient) CreateStorageAccount(ctx context.Context, config StorageConfig, issuerName, issuerNamespace string) error {
+	// Step 1: Check if name is available globally
+	available, err := c.CheckStorageAccountNameAvailability(ctx, config.StorageAccountName)
+	if err != nil {
+		return fmt.Errorf("failed to check name availability: %w", err)
+	}
+
+	// If yes, create it
+	if available {
+		poller, err := c.storageClient.BeginCreate(ctx, config.ResourceGroup, config.StorageAccountName, c.createStorageAccountParams(config, issuerName, issuerNamespace), nil)
 		if err != nil {
 			return fmt.Errorf("failed to create storage account %s: %w", config.StorageAccountName, err)
 		}
@@ -243,23 +254,102 @@ func (c *AzureClient) CreateStorageAccount(ctx context.Context, config StorageCo
 		if err != nil {
 			return fmt.Errorf("failed to wait for storage account creation: %w", err)
 		}
-	} else if config.CreationPolicy == CreationPolicyOverride {
-		// Update existing storage account
-		_, err = c.storageClient.Update(ctx, config.ResourceGroup, config.StorageAccountName, armstorage.AccountUpdateParameters{
-			Properties: &armstorage.AccountPropertiesUpdateParameters{
-				EnableHTTPSTrafficOnly: to.Ptr(true),
-			},
-		}, nil)
+		return nil
+	}
+
+	// Step 2: Name not available globally, check if it's used in same resource group
+	existsInSameRG, err := c.StorageAccountExists(ctx, config.ResourceGroup, config.StorageAccountName)
+	if err != nil {
+		return fmt.Errorf("failed to check if storage account exists in same resource group: %w", err)
+	}
+
+	// If yes, check ownership and update it
+	if existsInSameRG {
+		// Check if we own this storage account
+		owned, err := c.CheckStorageAccountOwnership(ctx, config.ResourceGroup, config.StorageAccountName, issuerName, issuerNamespace)
 		if err != nil {
-			return fmt.Errorf("failed to update storage account %s: %w", config.StorageAccountName, err)
+			return fmt.Errorf("failed to check storage account ownership: %w", err)
+		}
+
+		if owned {
+			// We own it, just update it
+			_, err = c.storageClient.Update(ctx, config.ResourceGroup, config.StorageAccountName, armstorage.AccountUpdateParameters{
+				Properties: &armstorage.AccountPropertiesUpdateParameters{
+					EnableHTTPSTrafficOnly: to.Ptr(true),
+				},
+			}, nil)
+			if err != nil {
+				return fmt.Errorf("failed to update storage account %s: %w", config.StorageAccountName, err)
+			}
+			return nil
+		} else {
+			// We don't own it, check creation policy
+			if config.CreationPolicy == CreationPolicyReplace {
+				// Delete and recreate
+				err = c.DeleteStorageAccount(ctx, config.ResourceGroup, config.StorageAccountName)
+				if err != nil {
+					return fmt.Errorf("failed to delete existing storage account: %w", err)
+				}
+				// Recreate it
+				poller, err := c.storageClient.BeginCreate(ctx, config.ResourceGroup, config.StorageAccountName, c.createStorageAccountParams(config, issuerName, issuerNamespace), nil)
+				if err != nil {
+					return fmt.Errorf("failed to create storage account %s: %w", config.StorageAccountName, err)
+				}
+				_, err = poller.PollUntilDone(ctx, nil)
+				if err != nil {
+					return fmt.Errorf("failed to wait for storage account creation: %w", err)
+				}
+				return nil
+			} else {
+				return fmt.Errorf("storage account %s exists but was not created by issuer %s/%s, use CreationPolicyReplace to force recreation", config.StorageAccountName, issuerNamespace, issuerName)
+			}
 		}
 	}
 
+	// Step 3: Not in same RG, check if we created it elsewhere
+	foundRG, err := c.FindStorageAccountByName(ctx, config.StorageAccountName)
+	if err != nil {
+		return fmt.Errorf("failed to search for storage account by name: %w", err)
+	}
+
+	if foundRG == "" {
+		// This shouldn't happen since availability check said it's not available
+		return fmt.Errorf("storage account name %s is not available but not found in any resource group", config.StorageAccountName)
+	}
+
+	// Check if we created it
+	owned, err := c.CheckStorageAccountOwnership(ctx, foundRG, config.StorageAccountName, issuerName, issuerNamespace)
+	if err != nil {
+		return fmt.Errorf("failed to check storage account ownership: %w", err)
+	}
+
+	// If no, return error
+	if !owned {
+		return fmt.Errorf("storage account %s exists in resource group %s but was not created by issuer %s/%s, use CreationPolicyReplace to force recreation", config.StorageAccountName, foundRG, issuerNamespace, issuerName)
+	}
+
+	// If yes, we move it to the correct resource group and update it
+	// Since we own it, we can move it regardless of creation policy
+	// Delete from the other resource group
+	err = c.DeleteStorageAccount(ctx, foundRG, config.StorageAccountName)
+	if err != nil {
+		return fmt.Errorf("failed to delete storage account from resource group %s: %w", foundRG, err)
+	}
+
+	// Create in our target resource group
+	poller, err := c.storageClient.BeginCreate(ctx, config.ResourceGroup, config.StorageAccountName, c.createStorageAccountParams(config, issuerName, issuerNamespace), nil)
+	if err != nil {
+		return fmt.Errorf("failed to create storage account %s: %w", config.StorageAccountName, err)
+	}
+	_, err = poller.PollUntilDone(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to wait for storage account creation: %w", err)
+	}
 	return nil
 }
 
 // CreateBlobContainer creates a blob container in the storage account
-func (c *AzureClient) CreateBlobContainer(ctx context.Context, resourceGroupName, storageAccountName, containerName string) error {
+func (c *AzureClient) CreateBlobContainer(ctx context.Context, resourceGroupName, storageAccountName, containerName, issuerName, issuerNamespace string) error {
 	// Get storage account keys
 	keys, err := c.storageClient.ListKeys(ctx, resourceGroupName, storageAccountName, nil)
 	if err != nil {
@@ -286,6 +376,15 @@ func (c *AzureClient) CreateBlobContainer(ctx context.Context, resourceGroupName
 		return fmt.Errorf("failed to create blob container %s: %w", containerName, err)
 	}
 
+	return nil
+}
+
+// DeleteBlobContainer deletes a blob container
+func (c *AzureClient) DeleteBlobContainer(ctx context.Context, resourceGroupName, storageAccountName, containerName string) error {
+	_, err := c.blobContainersClient.Delete(ctx, resourceGroupName, storageAccountName, containerName, nil)
+	if err != nil {
+		return fmt.Errorf("failed to delete blob container %s: %w", containerName, err)
+	}
 	return nil
 }
 
@@ -372,21 +471,21 @@ func (c *AzureClient) GetIssuerURL(storageAccountName, containerName string) str
 }
 
 // CreateIssuerResources creates all necessary resources for an OIDC issuer
-func (c *AzureClient) CreateIssuerResources(ctx context.Context, config StorageConfig) (string, error) {
+func (c *AzureClient) CreateIssuerResources(ctx context.Context, config StorageConfig, issuerName, issuerNamespace string) (string, error) {
 	// Create or update resource group
-	err := c.CreateOrUpdateResourceGroup(ctx, config.ResourceGroup, config.Location)
+	err := c.CreateOrUpdateResourceGroupWithTags(ctx, config.ResourceGroup, config.Location, issuerName, issuerNamespace)
 	if err != nil {
 		return "", fmt.Errorf("failed to create resource group: %w", err)
 	}
 
-	// Create storage account
-	err = c.CreateStorageAccount(ctx, config)
+	// Create storage account with retry logic for conflicts
+	err = c.CreateStorageAccount(ctx, config, issuerName, issuerNamespace)
 	if err != nil {
 		return "", fmt.Errorf("failed to create storage account: %w", err)
 	}
 
 	// Create blob container
-	err = c.CreateBlobContainer(ctx, config.ResourceGroup, config.StorageAccountName, config.BlobContainerName)
+	err = c.CreateBlobContainer(ctx, config.ResourceGroup, config.StorageAccountName, config.BlobContainerName, issuerName, issuerNamespace)
 	if err != nil {
 		return "", fmt.Errorf("failed to create blob container: %w", err)
 	}
@@ -433,5 +532,348 @@ func (c *AzureClient) DeleteIssuerResources(ctx context.Context, resourceGroupNa
 		return fmt.Errorf("failed to delete storage account %s: %w", storageAccountName, err)
 	}
 
+	return nil
+}
+
+// GenerateUniqueStorageAccountName generates a unique storage account name with availability checking
+// Always creates a unique name using wiissuer<hash> format
+func (c *AzureClient) GenerateUniqueStorageAccountName(ctx context.Context, name, namespace string) (string, error) {
+	baseName := DefaultStorageAccountName
+
+	// Check if the base name is available
+	available, err := c.CheckStorageAccountNameAvailability(ctx, baseName)
+	if err != nil {
+		return "", fmt.Errorf("failed to check name availability: %w", err)
+	}
+
+	if available {
+		return baseName, nil
+	}
+
+	// If not available, try with a suffix (keeping wiissuer prefix)
+	// Format: wiissuer<hash><suffix> where total length <= 24
+	for i := 1; i <= 99; i++ {
+		suffix := fmt.Sprintf("%d", i)
+		// Start with base name and truncate to fit suffix
+		candidateName := baseName
+		maxBaseLength := 24 - len(suffix)
+		if len(candidateName) > maxBaseLength {
+			candidateName = candidateName[:maxBaseLength]
+		}
+		candidateName += suffix
+
+		available, err := c.CheckStorageAccountNameAvailability(ctx, candidateName)
+		if err != nil {
+			return "", fmt.Errorf("failed to check name availability for %s: %w", candidateName, err)
+		}
+
+		if available {
+			return candidateName, nil
+		}
+	}
+
+	return "", fmt.Errorf("unable to generate unique storage account name after 99 attempts")
+}
+
+// DefaultStorageAccountName is the constant storage account name used for all issuers
+// This allows multiple issuers to share the same storage account
+const DefaultStorageAccountName = "wiissuer"
+
+// Resource tagging constants
+const (
+	TagOperatorManaged = "workload-identity-operator"
+	TagIssuerName      = "issuer-name"
+	TagIssuerNamespace = "issuer-namespace"
+	TagResourceType    = "resource-type"
+)
+
+// AzureResourceType constants for tracking resource types
+const (
+	AzureResourceTypeResourceGroup  = "ResourceGroup"
+	AzureResourceTypeStorageAccount = "StorageAccount"
+	AzureResourceTypeBlobContainer  = "BlobContainer"
+)
+
+// createResourceTags creates consistent tags for all resources created by the operator
+func createResourceTags(issuerName, issuerNamespace, resourceType string) map[string]*string {
+	return map[string]*string{
+		TagOperatorManaged: to.Ptr("true"),
+		TagIssuerName:      to.Ptr(issuerName),
+		TagIssuerNamespace: to.Ptr(issuerNamespace),
+		TagResourceType:    to.Ptr(resourceType),
+	}
+}
+
+// QueryResourcesByIssuer finds all Azure resources created by the operator for a specific issuer
+func (c *AzureClient) QueryResourcesByIssuer(ctx context.Context, issuerName, issuerNamespace string) ([]workloadidentityv1alpha1.AzureResource, error) {
+	var resources []workloadidentityv1alpha1.AzureResource
+
+	// Query resource groups
+	resourceGroups, err := c.queryResourceGroupsByTags(ctx, issuerName, issuerNamespace)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query resource groups: %w", err)
+	}
+	resources = append(resources, resourceGroups...)
+
+	// Query storage accounts
+	storageAccounts, err := c.queryStorageAccountsByTags(ctx, issuerName, issuerNamespace)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query storage accounts: %w", err)
+	}
+	resources = append(resources, storageAccounts...)
+
+	// Query blob containers
+	blobContainers, err := c.queryBlobContainersByTags(ctx, issuerName, issuerNamespace)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query blob containers: %w", err)
+	}
+	resources = append(resources, blobContainers...)
+
+	return resources, nil
+}
+
+// queryStorageAccountsByTags finds storage accounts created by the operator for a specific issuer
+func (c *AzureClient) queryStorageAccountsByTags(ctx context.Context, issuerName, issuerNamespace string) ([]workloadidentityv1alpha1.AzureResource, error) {
+	var resources []workloadidentityv1alpha1.AzureResource
+
+	// List all storage accounts in the subscription
+	pager := c.storageClient.NewListPager(nil)
+	for pager.More() {
+		page, err := pager.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to list storage accounts: %w", err)
+		}
+
+		for _, account := range page.Value {
+			if account.Tags == nil {
+				continue
+			}
+
+			// Check if this storage account was created by our operator for this issuer
+			if c.matchesIssuerTags(account.Tags, issuerName, issuerNamespace) {
+				resource := workloadidentityv1alpha1.AzureResource{
+					Type:          AzureResourceTypeStorageAccount,
+					Name:          *account.Name,
+					ResourceGroup: *account.ID, // Extract RG from ID
+					Location:      *account.Location,
+					Metadata: map[string]string{
+						"storage-account-name": *account.Name,
+						"issuer-name":          issuerName,
+						"issuer-namespace":     issuerNamespace,
+					},
+				}
+				resources = append(resources, resource)
+			}
+		}
+	}
+
+	return resources, nil
+}
+
+// queryBlobContainersByTags finds blob containers created by the operator for a specific issuer
+func (c *AzureClient) queryBlobContainersByTags(ctx context.Context, issuerName, issuerNamespace string) ([]workloadidentityv1alpha1.AzureResource, error) {
+	var resources []workloadidentityv1alpha1.AzureResource
+
+	// List all storage accounts first to find containers
+	pager := c.storageClient.NewListPager(nil)
+	for pager.More() {
+		page, err := pager.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to list storage accounts for container search: %w", err)
+		}
+
+		for _, account := range page.Value {
+			if account.Tags == nil {
+				continue
+			}
+
+			// Only check containers in storage accounts we created
+			if !c.matchesIssuerTags(account.Tags, issuerName, issuerNamespace) {
+				continue
+			}
+
+			// List containers in this storage account
+			// Extract resource group from account ID
+			resourceGroup := c.extractResourceGroupFromID(*account.ID)
+			if resourceGroup == "" {
+				continue
+			}
+
+			containerPager := c.blobContainersClient.NewListPager(resourceGroup, *account.Name, nil)
+			for containerPager.More() {
+				containerPage, err := containerPager.NextPage(ctx)
+				if err != nil {
+					return nil, fmt.Errorf("failed to list containers in storage account %s: %w", *account.Name, err)
+				}
+
+				for _, container := range containerPage.Value {
+					// For now, we'll include all containers in storage accounts we created
+					// In the future, we could add container-level tagging if needed
+					resource := workloadidentityv1alpha1.AzureResource{
+						Type:          AzureResourceTypeBlobContainer,
+						Name:          *container.Name,
+						ResourceGroup: resourceGroup,
+						Metadata: map[string]string{
+							"container-name":  *container.Name,
+							"storage-account": *account.Name,
+						},
+					}
+					resources = append(resources, resource)
+				}
+			}
+		}
+	}
+
+	return resources, nil
+}
+
+// queryResourceGroupsByTags finds resource groups created by the operator for a specific issuer
+func (c *AzureClient) queryResourceGroupsByTags(ctx context.Context, issuerName, issuerNamespace string) ([]workloadidentityv1alpha1.AzureResource, error) {
+	var resources []workloadidentityv1alpha1.AzureResource
+
+	// List all resource groups
+	pager := c.resourceGroupClient.NewListPager(nil)
+	for pager.More() {
+		page, err := pager.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to list resource groups: %w", err)
+		}
+
+		for _, rg := range page.Value {
+			if rg.Tags == nil {
+				continue
+			}
+
+			// Check if this resource group was created by our operator for this issuer
+			if c.matchesIssuerTags(rg.Tags, issuerName, issuerNamespace) {
+				resource := workloadidentityv1alpha1.AzureResource{
+					Type:          AzureResourceTypeResourceGroup,
+					Name:          *rg.Name,
+					ResourceGroup: *rg.Name, // Resource group name is the same as the resource group
+					Location:      *rg.Location,
+					Metadata: map[string]string{
+						"resource-group-name": *rg.Name,
+					},
+				}
+				resources = append(resources, resource)
+			}
+		}
+	}
+
+	return resources, nil
+}
+
+// matchesIssuerTags checks if resource tags match the issuer criteria
+func (c *AzureClient) matchesIssuerTags(tags map[string]*string, issuerName, issuerNamespace string) bool {
+	if tags == nil {
+		return false
+	}
+
+	// Check if managed by our operator
+	if tags[TagOperatorManaged] == nil || *tags[TagOperatorManaged] != "true" {
+		return false
+	}
+
+	// Check if for the same issuer
+	if tags[TagIssuerName] == nil || *tags[TagIssuerName] != issuerName {
+		return false
+	}
+
+	if tags[TagIssuerNamespace] == nil || *tags[TagIssuerNamespace] != issuerNamespace {
+		return false
+	}
+
+	return true
+}
+
+// DeleteResourcesByIssuer deletes all Azure resources created by the operator for a specific issuer
+func (c *AzureClient) DeleteResourcesByIssuer(ctx context.Context, issuerName, issuerNamespace string) error {
+	// Query all resources first
+	resources, err := c.QueryResourcesByIssuer(ctx, issuerName, issuerNamespace)
+	if err != nil {
+		return fmt.Errorf("failed to query resources for deletion: %w", err)
+	}
+
+	// Delete resources in reverse order (containers first, then storage accounts, then resource groups)
+	for i := len(resources) - 1; i >= 0; i-- {
+		resource := resources[i]
+		switch resource.Type {
+		case AzureResourceTypeBlobContainer:
+			// Extract storage account name from metadata
+			storageAccountName, exists := resource.Metadata["storage-account"]
+			if !exists {
+				continue
+			}
+			// Extract resource group from resource group field
+			resourceGroup := c.extractResourceGroupFromID(resource.ResourceGroup)
+			if resourceGroup == "" {
+				continue
+			}
+			err := c.DeleteBlobContainer(ctx, resourceGroup, storageAccountName, resource.Name)
+			if err != nil {
+				return fmt.Errorf("failed to delete blob container %s: %w", resource.Name, err)
+			}
+		case AzureResourceTypeStorageAccount:
+			// Extract resource group from resource group field
+			resourceGroup := c.extractResourceGroupFromID(resource.ResourceGroup)
+			if resourceGroup == "" {
+				continue
+			}
+			err := c.DeleteStorageAccount(ctx, resourceGroup, resource.Name)
+			if err != nil {
+				return fmt.Errorf("failed to delete storage account %s: %w", resource.Name, err)
+			}
+		case AzureResourceTypeResourceGroup:
+			// Delete resource group (this will delete all resources within it)
+			err := c.DeleteResourceGroup(ctx, resource.Name)
+			if err != nil {
+				return fmt.Errorf("failed to delete resource group %s: %w", resource.Name, err)
+			}
+		}
+	}
+
+	return nil
+}
+
+// extractResourceGroupFromID extracts resource group name from Azure resource ID
+func (c *AzureClient) extractResourceGroupFromID(resourceID string) string {
+	// Azure resource ID format: /subscriptions/{subscription}/resourceGroups/{resourceGroup}/providers/...
+	parts := strings.Split(resourceID, "/")
+	for i, part := range parts {
+		if part == "resourceGroups" && i+1 < len(parts) {
+			return parts[i+1]
+		}
+	}
+	return ""
+}
+
+// CreateAzureResource creates an AzureResource struct for tracking
+func CreateAzureResource(resourceType, name, resourceGroup, location string, metadata map[string]string) workloadidentityv1alpha1.AzureResource {
+	return workloadidentityv1alpha1.AzureResource{
+		Type:          resourceType,
+		Name:          name,
+		ResourceGroup: resourceGroup,
+		Location:      location,
+		Metadata:      metadata,
+	}
+}
+
+// FindAzureResourceByType finds a resource by type in the list
+func FindAzureResourceByType(resources []workloadidentityv1alpha1.AzureResource, resourceType string) *workloadidentityv1alpha1.AzureResource {
+	for i := range resources {
+		if resources[i].Type == resourceType {
+			return &resources[i]
+		}
+	}
+	return nil
+}
+
+// FindAzureResourceByName finds a resource by name in the list
+func FindAzureResourceByName(resources []workloadidentityv1alpha1.AzureResource, name string) *workloadidentityv1alpha1.AzureResource {
+	for i := range resources {
+		if resources[i].Name == name {
+			return &resources[i]
+		}
+	}
 	return nil
 }

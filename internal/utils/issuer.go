@@ -3,16 +3,36 @@ package utils
 import (
 	"bytes"
 	"context"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"os"
 	"os/exec"
 	"strings"
 
-	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workloadidentityv1alpha1 "github.com/stakater/workload-identity-operator/api/v1alpha1"
 )
+
+// JWKS represents a JSON Web Key Set
+type JWKS struct {
+	Keys []JWK `json:"keys"`
+}
+
+// JWK represents a JSON Web Key
+type JWK struct {
+	Kty string `json:"kty"`         // Key type
+	Use string `json:"use"`         // Public key use
+	Kid string `json:"kid"`         // Key ID
+	Alg string `json:"alg"`         // Algorithm
+	N   string `json:"n,omitempty"` // RSA modulus
+	E   string `json:"e,omitempty"` // RSA exponent
+}
 
 // ExtractPublicKeyFromPrivateKey extracts the public key from a private key PEM using OpenSSL.
 // Accepts RSA or EC private keys in PEM format and returns the public key in PEM format.
@@ -65,40 +85,86 @@ func ExtractPublicKeyFromPrivateKey(ctx context.Context, privateKeyPEM string) (
 }
 
 // GenerateJWKSJSONFromPEM accepts PEM public key content and returns JWKS JSON as text.
-// Internally writes to a secure temp file only for the azwi invocation, then deletes it.
+// This is a native Go implementation that doesn't require external azwi command.
 func GenerateJWKSJSONFromPEM(ctx context.Context, publicKeyPEM string) (string, error) {
 	if strings.TrimSpace(publicKeyPEM) == "" {
 		return "", fmt.Errorf("publicKeyPEM is required")
 	}
 
-	f, err := os.CreateTemp("", "azwi-pubkey-*.pem")
-	if err != nil {
-		return "", fmt.Errorf("failed to create temp file: %w", err)
-	}
-	tempPath := f.Name()
-	defer func() {
-		_ = os.Remove(tempPath)
-	}()
-	if _, err := f.WriteString(publicKeyPEM); err != nil {
-		_ = f.Close()
-		return "", fmt.Errorf("failed to write temp key: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return "", fmt.Errorf("failed to close temp key: %w", err)
+	// Parse the PEM-encoded public key
+	block, _ := pem.Decode([]byte(publicKeyPEM))
+	if block == nil {
+		return "", fmt.Errorf("failed to decode PEM block")
 	}
 
-	cmd := exec.CommandContext(
-		ctx,
-		"azwi",
-		"jwks",
-		"--public-keys", tempPath,
-	)
-	// capture stdout as text
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("azwi jwks failed: %w", err)
+	var publicKey interface{}
+	var err error
+
+	// Parse the public key based on PEM block type
+	switch block.Type {
+	case "PUBLIC KEY":
+		publicKey, err = x509.ParsePKIXPublicKey(block.Bytes)
+		if err != nil {
+			return "", fmt.Errorf("failed to parse PKIX public key: %w", err)
+		}
+	case "RSA PUBLIC KEY":
+		publicKey, err = x509.ParsePKCS1PublicKey(block.Bytes)
+		if err != nil {
+			return "", fmt.Errorf("failed to parse PKCS1 public key: %w", err)
+		}
+	default:
+		return "", fmt.Errorf("unsupported PEM block type: %s", block.Type)
 	}
-	return string(out), nil
+
+	// Convert to RSA public key
+	rsaPublicKey, ok := publicKey.(*rsa.PublicKey)
+	if !ok {
+		return "", fmt.Errorf("public key is not RSA")
+	}
+
+	// Generate JWKS
+	jwks, err := generateJWKSFromRSAKey(rsaPublicKey)
+	if err != nil {
+		return "", fmt.Errorf("failed to generate JWKS: %w", err)
+	}
+
+	// Convert to JSON
+	jsonBytes, err := json.MarshalIndent(jwks, "", "  ")
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal JWKS to JSON: %w", err)
+	}
+
+	return string(jsonBytes), nil
+}
+
+// generateJWKSFromRSAKey creates a JWKS from an RSA public key
+func generateJWKSFromRSAKey(publicKey *rsa.PublicKey) (*JWKS, error) {
+	// Encode the modulus (n) and exponent (e) in base64url encoding
+	nBytes := publicKey.N.Bytes()
+
+	// Convert exponent to big.Int first, then to bytes
+	eBig := big.NewInt(int64(publicKey.E))
+	eBytes := eBig.Bytes()
+
+	// Ensure we have the right number of bytes for base64url encoding
+	nEncoded := base64.RawURLEncoding.EncodeToString(nBytes)
+	eEncoded := base64.RawURLEncoding.EncodeToString(eBytes)
+
+	// Generate a key ID (kid) - using a simple hash of the modulus
+	kid := fmt.Sprintf("%x", publicKey.N.Bytes()[:8]) // First 8 bytes as hex
+
+	jwk := JWK{
+		Kty: "RSA",
+		Use: "sig",
+		Kid: kid,
+		Alg: "RS256",
+		N:   nEncoded,
+		E:   eEncoded,
+	}
+
+	return &JWKS{
+		Keys: []JWK{jwk},
+	}, nil
 }
 
 // (removed duplicate GenerateJWKSTextFromKey)
@@ -129,41 +195,27 @@ func GenerateDiscoveryJSON(issuerURL string) (string, error) {
 	return discovery, nil
 }
 
-// GetSASigningKey retrieves the service account signing key from the secret referenced in the Issuer CR.
+// GetSASigningKey retrieves the service account signing key from the provided IssuerConfig.
 // Returns the private key in PEM format.
-func GetSASigningKey(ctx context.Context, k8sClient client.Client, issuer *workloadidentityv1alpha1.Issuer) (string, error) {
-	secretRef := issuer.Spec.ServiceAccountSigningKeySecretRef
-	namespace := secretRef.Namespace
-	if namespace == "" {
-		namespace = issuer.Namespace
-	}
-
-	secret := &corev1.Secret{}
-	key := client.ObjectKey{
-		Namespace: namespace,
-		Name:      secretRef.Name,
-	}
-
-	if err := k8sClient.Get(ctx, key, secret); err != nil {
-		return "", fmt.Errorf("failed to get service account signing key secret: %w", err)
-	}
-
-	// Get the key from the secret data
-	if keyData, exists := secret.Data[secretRef.Key]; exists {
-		return string(keyData), nil
-	}
-
-	return "", fmt.Errorf("key %s not found in secret %s/%s", secretRef.Key, namespace, secretRef.Name)
+// Note: Prefer passing IssuerConfig directly rather than calling this function.
+func GetSASigningKey(config *IssuerConfig) string {
+	return config.SigningKey
 }
 
-// GenerateIssuerPublicKey fetches the SA signing key from the Issuer CR and generates the public key.
-// Returns the public key in PEM format.
-func GenerateIssuerPublicKey(ctx context.Context, k8sClient client.Client, issuer *workloadidentityv1alpha1.Issuer) (string, error) {
-	// Get the private key from secret
-	privateKeyPEM, err := GetSASigningKey(ctx, k8sClient, issuer)
+// GetSASigningKeyFromIssuer fetches config and returns the signing key.
+// Deprecated: Use GetIssuerConfig once and pass the config around instead.
+func GetSASigningKeyFromIssuer(ctx context.Context, k8sClient client.Client, issuer *workloadidentityv1alpha1.Issuer) (string, error) {
+	config, err := GetIssuerConfig(ctx, k8sClient, issuer)
 	if err != nil {
-		return "", fmt.Errorf("failed to get SA signing key: %w", err)
+		return "", fmt.Errorf("failed to get issuer config: %w", err)
 	}
+	return config.SigningKey, nil
+}
+
+// GenerateIssuerPublicKey generates the public key from the private signing key in IssuerConfig.
+// Returns the public key in PEM format.
+func GenerateIssuerPublicKey(ctx context.Context, config *IssuerConfig) (string, error) {
+	privateKeyPEM := config.SigningKey
 
 	// Extract public key from private key
 	publicKeyPEM, err := ExtractPublicKeyFromPrivateKey(ctx, privateKeyPEM)
