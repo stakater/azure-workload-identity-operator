@@ -10,8 +10,6 @@ source "$ENV_FILE"
 echo "Deleting resources from: $ENV_FILE"
 echo "  Client ID: $AZ_CLIENT_ID"
 echo "  Resource Group: ${AZ_RESOURCE_GROUP:-<none>}"
-read -p "Continue? (yes/no): " CONFIRM
-[ "$CONFIRM" = "yes" ] || { echo "Aborted"; exit 0; }
 
 # Delete resource group (async)
 if [ -n "$AZ_RESOURCE_GROUP" ] && az group exists -n "$AZ_RESOURCE_GROUP" | grep -q true; then

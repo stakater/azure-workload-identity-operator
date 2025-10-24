@@ -1,0 +1,42 @@
+# Example of how ASO (Azure Service Operator) outputs would be structured
+# These are the secrets/configmaps that would be created by ASO and referenced in WorkloadIdentity
+
+---
+# Secret created by ASO for storage account
+apiVersion: v1
+kind: Secret
+metadata:
+  name: aso-storage-output
+  namespace: production
+type: Opaque
+stringData:
+  subscription-id: "12345678-1234-1234-1234-123456789012"
+  resource-group: "my-storage-rg"
+  storage-account-name: "mystorageaccount123"
+  storage-account-id: "/subscriptions/12345678-1234-1234-1234-123456789012/resourceGroups/my-storage-rg/providers/Microsoft.Storage/storageAccounts/mystorageaccount123"
+
+---
+# Secret created by ASO for Key Vault
+apiVersion: v1
+kind: Secret
+metadata:
+  name: aso-keyvault-output
+  namespace: production
+type: Opaque
+stringData:
+  subscription-id: "12345678-1234-1234-1234-123456789012"
+  resource-group: "my-keyvault-rg"
+  key-vault-name: "my-keyvault-123"
+  key-vault-id: "/subscriptions/12345678-1234-1234-1234-123456789012/resourceGroups/my-keyvault-rg/providers/Microsoft.KeyVault/vaults/my-keyvault-123"
+
+---
+# ConfigMap for application configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+  namespace: production
+data:
+  env: "production"
+  region: "eastus"
+  app-name: "my-application"

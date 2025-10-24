@@ -6,4 +6,30 @@ metadata:
     app.kubernetes.io/managed-by: kustomize
   name: workloadidentity-sample
 spec:
-  # TODO(user): Add fields here
+  # Target namespace where the service account will be created
+  targetNamespace: "default"
+  
+  # Name of the service account to create
+  serviceAccountName: "workload-identity-sa"
+  
+  # Credential configuration - using service account credential
+  credential:
+    serviceAccountCredential:
+      serviceAccountName: "existing-sa"
+  
+  # Azure permissions to assign
+  permissions:
+    - roleDefinitionId: "/subscriptions/{subscription-id}/providers/Microsoft.Authorization/roleDefinitions/b24988ac-6180-42a0-ab88-20f7382dd24c"  # Storage Blob Data Contributor
+      scope: "/subscriptions/{subscription-id}/resourceGroups/{resource-group}"
+      description: "Allow access to storage account"
+  
+  # Creation policy: create, update, or migrate
+  creationPolicy: "create"
+  
+  # Deletion policy: remove or keep
+  deletionPolicy: "remove"
+  
+  # Reference to the Issuer that provides Azure credentials
+  issuerRef:
+    name: "azure-issuer"
+    namespace: "workload-identity-system"

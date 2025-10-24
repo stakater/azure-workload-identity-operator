@@ -17,21 +17,18 @@ limitations under the License.
 package utils
 
 import (
-	"bufio"
-	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2" // nolint:revive,staticcheck
 )
 
 const (
-	prometheusOperatorVersion = "v0.77.1"
-	prometheusOperatorURL     = "https://github.com/prometheus-operator/prometheus-operator/" +
-		"releases/download/%s/bundle.yaml"
-
 	certmanagerVersion = "v1.16.3"
 	certmanagerURLTmpl = "https://github.com/cert-manager/cert-manager/releases/download/%s/cert-manager.yaml"
 )
@@ -42,7 +39,7 @@ func warnError(err error) {
 
 // Run executes the provided command within this context
 func Run(cmd *exec.Cmd) (string, error) {
-	dir, _ := GetProjectDir()
+	dir, _ := GetProjectRoot()
 	cmd.Dir = dir
 
 	if err := os.Chdir(cmd.Dir); err != nil {
@@ -58,50 +55,6 @@ func Run(cmd *exec.Cmd) (string, error) {
 	}
 
 	return string(output), nil
-}
-
-// InstallPrometheusOperator installs the prometheus Operator to be used to export the enabled metrics.
-func InstallPrometheusOperator() error {
-	url := fmt.Sprintf(prometheusOperatorURL, prometheusOperatorVersion)
-	cmd := exec.Command("kubectl", "create", "-f", url)
-	_, err := Run(cmd)
-	return err
-}
-
-// UninstallPrometheusOperator uninstalls the prometheus
-func UninstallPrometheusOperator() {
-	url := fmt.Sprintf(prometheusOperatorURL, prometheusOperatorVersion)
-	cmd := exec.Command("kubectl", "delete", "-f", url)
-	if _, err := Run(cmd); err != nil {
-		warnError(err)
-	}
-}
-
-// IsPrometheusCRDsInstalled checks if any Prometheus CRDs are installed
-// by verifying the existence of key CRDs related to Prometheus.
-func IsPrometheusCRDsInstalled() bool {
-	// List of common Prometheus CRDs
-	prometheusCRDs := []string{
-		"prometheuses.monitoring.coreos.com",
-		"prometheusrules.monitoring.coreos.com",
-		"prometheusagents.monitoring.coreos.com",
-	}
-
-	cmd := exec.Command("kubectl", "get", "crds", "-o", "custom-columns=NAME:.metadata.name")
-	output, err := Run(cmd)
-	if err != nil {
-		return false
-	}
-	crdList := GetNonEmptyLines(output)
-	for _, crd := range prometheusCRDs {
-		for _, line := range crdList {
-			if strings.Contains(line, crd) {
-				return true
-			}
-		}
-	}
-
-	return false
 }
 
 // UninstallCertManager uninstalls the cert manager
@@ -191,64 +144,132 @@ func GetNonEmptyLines(output string) []string {
 	return res
 }
 
-// GetProjectDir will return the directory where the project is
-func GetProjectDir() (string, error) {
-	wd, err := os.Getwd()
+// parseEnvFile parses a .env file and returns a map of key-value pairs
+func parseEnvFile(envFile string) (map[string]string, error) {
+	content, err := os.ReadFile(envFile)
 	if err != nil {
-		return wd, fmt.Errorf("failed to get current working directory: %w", err)
+		return nil, fmt.Errorf("failed to read env file: %w", err)
 	}
-	wd = strings.ReplaceAll(wd, "/test/e2e", "")
-	return wd, nil
+
+	envVars := make(map[string]string)
+	lines := strings.Split(string(content), "\n")
+
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+
+		parts := strings.SplitN(line, "=", 2)
+		if len(parts) != 2 {
+			continue
+		}
+
+		key := strings.TrimSpace(parts[0])
+		value := strings.TrimSpace(parts[1])
+
+		// Remove quotes if present
+		if len(value) >= 2 && ((value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'')) {
+			value = value[1 : len(value)-1]
+		}
+
+		envVars[key] = value
+	}
+
+	return envVars, nil
 }
 
-// UncommentCode searches for target in the file and remove the comment prefix
-// of the target content. The target content may span multiple lines.
-func UncommentCode(filename, target, prefix string) error {
-	// false positive
-	// nolint:gosec
-	content, err := os.ReadFile(filename)
+// AzureCredentials holds Azure authentication credentials
+type AzureCredentials struct {
+	TenantID       string
+	ClientID       string
+	ClientSecret   string
+	SubscriptionID string
+	ResourceGroup  string
+	Location       string
+	Container      string
+}
+
+// LoadAzureCredentials loads all Azure credentials from a .env file
+func LoadAzureCredentials(envFile string) (*AzureCredentials, error) {
+	envVars, err := parseEnvFile(envFile)
 	if err != nil {
-		return fmt.Errorf("failed to read file %q: %w", filename, err)
-	}
-	strContent := string(content)
-
-	idx := strings.Index(strContent, target)
-	if idx < 0 {
-		return fmt.Errorf("unable to find the code %q to be uncomment", target)
+		return nil, err
 	}
 
-	out := new(bytes.Buffer)
-	_, err = out.Write(content[:idx])
+	// Validate required credentials
+	requiredFields := []string{"AZ_TENANT_ID", "AZ_CLIENT_ID", "AZ_CLIENT_SECRET", "AZ_SUBSCRIPTION_ID"}
+	for _, field := range requiredFields {
+		if envVars[field] == "" {
+			return nil, fmt.Errorf("%s is required", field)
+		}
+	}
+
+	return &AzureCredentials{
+		TenantID:       envVars["AZ_TENANT_ID"],
+		ClientID:       envVars["AZ_CLIENT_ID"],
+		ClientSecret:   envVars["AZ_CLIENT_SECRET"],
+		SubscriptionID: envVars["AZ_SUBSCRIPTION_ID"],
+		ResourceGroup:  envVars["AZ_RESOURCE_GROUP"],
+		Location:       envVars["AZ_LOCATION"],
+		Container:      envVars["AZ_CONTAINER"],
+	}, nil
+}
+
+// GetProjectRoot finds the project root directory
+func GetProjectRoot() (string, error) {
+	dir, err := os.Getwd()
 	if err != nil {
-		return fmt.Errorf("failed to write to output: %w", err)
+		return "", err
 	}
 
-	scanner := bufio.NewScanner(bytes.NewBufferString(target))
-	if !scanner.Scan() {
-		return nil
-	}
+	// Look for go.mod file to identify project root
 	for {
-		if _, err = out.WriteString(strings.TrimPrefix(scanner.Text(), prefix)); err != nil {
-			return fmt.Errorf("failed to write to output: %w", err)
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir, nil
 		}
-		// Avoid writing a newline in case the previous line was the last in target.
-		if !scanner.Scan() {
-			break
+
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", fmt.Errorf("project root not found")
 		}
-		if _, err = out.WriteString("\n"); err != nil {
-			return fmt.Errorf("failed to write to output: %w", err)
+		dir = parent
+	}
+}
+
+// RetryConfig holds configuration for retry operations
+type RetryConfig struct {
+	MaxRetries int
+	Delay      time.Duration
+	Operation  string
+}
+
+// RetryWithBackoff executes a function with retry logic and exponential backoff
+func RetryWithBackoff(ctx context.Context, config RetryConfig, operation func() error) error {
+	var lastErr error
+
+	for i := 0; i < config.MaxRetries; i++ {
+		GinkgoWriter.Printf("  %s attempt %d/%d\n", config.Operation, i+1, config.MaxRetries)
+
+		err := operation()
+		if err == nil {
+			GinkgoWriter.Printf("  ✓ %s succeeded\n", config.Operation)
+			return nil
+		}
+
+		lastErr = err
+		GinkgoWriter.Printf("  %s failed: %v\n", config.Operation, err)
+
+		if i < config.MaxRetries-1 {
+			GinkgoWriter.Printf("  Retrying in %v...\n", config.Delay)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(config.Delay):
+				// Continue to next iteration
+			}
 		}
 	}
 
-	if _, err = out.Write(content[idx+len(target):]); err != nil {
-		return fmt.Errorf("failed to write to output: %w", err)
-	}
-
-	// false positive
-	// nolint:gosec
-	if err = os.WriteFile(filename, out.Bytes(), 0644); err != nil {
-		return fmt.Errorf("failed to write file %q: %w", filename, err)
-	}
-
-	return nil
+	return fmt.Errorf("%s failed after %d attempts: %w", config.Operation, config.MaxRetries, lastErr)
 }

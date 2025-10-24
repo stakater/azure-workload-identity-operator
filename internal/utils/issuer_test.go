@@ -2,66 +2,105 @@ package utils
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"os"
 	"path/filepath"
-	"strings"
-	"testing"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
-func TestGenerateDiscoveryJSON(t *testing.T) {
-	issuer := "https://acct.blob.core.windows.net/container"
+var _ = Describe("Issuer Utils", func() {
+	Context("Discovery JSON Generation", func() {
+		It("should generate valid discovery document", func() {
+			By("Creating issuer URL")
+			issuer := "https://acct.blob.core.windows.net/container"
 
-	doc, err := GenerateDiscoveryJSON(issuer)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+			By("Generating discovery JSON")
+			doc, err := GenerateDiscoveryJSON(issuer)
+			Expect(err).NotTo(HaveOccurred(), "Failed to generate discovery JSON")
 
-	// Print discovery document
-	t.Logf("Discovery JSON:\n%s", doc)
+			By("Validating discovery document content")
+			GinkgoWriter.Printf("Discovery JSON:\n%s\n", doc)
 
-	if !strings.Contains(doc, "\"issuer\": \"https://acct.blob.core.windows.net/container/\"") {
-		t.Fatalf("issuer missing or without trailing slash in doc: %s", doc)
-	}
-	if !strings.Contains(doc, "\"jwks_uri\": \"https://acct.blob.core.windows.net/container/openid/v1/jwks\"") {
-		t.Fatalf("jwks_uri missing or incorrect in doc: %s", doc)
-	}
-	if !strings.Contains(doc, "\"id_token_signing_alg_values_supported\":") {
-		t.Fatalf("expected id_token_signing_alg_values_supported in doc: %s", doc)
-	}
-}
+			Expect(doc).To(ContainSubstring("\"issuer\": \"https://acct.blob.core.windows.net/container/\""),
+				"issuer should be present with trailing slash")
+			Expect(doc).To(ContainSubstring("\"jwks_uri\": \"https://acct.blob.core.windows.net/container/openid/v1/jwks\""),
+				"jwks_uri should be present and correct")
+			Expect(doc).To(ContainSubstring("\"id_token_signing_alg_values_supported\":"),
+				"id_token_signing_alg_values_supported should be present")
+		})
+	})
 
-func TestGenerateJWKSJSONFromPEM_UsesAzwiOnPath(t *testing.T) {
-	// Create a temp dir to host a fake azwi
-	tmpDir := t.TempDir()
-	fake := filepath.Join(tmpDir, "azwi")
+	Context("JWKS JSON Generation", func() {
+		It("should generate JWKS using azwi on PATH", func() {
+			By("Creating temporary directory for fake azwi")
+			tmpDir, err := os.MkdirTemp("", "azwi-test")
+			Expect(err).NotTo(HaveOccurred(), "Failed to create temp directory")
+			defer os.RemoveAll(tmpDir)
 
-	// Fake azwi that outputs deterministic JWKS JSON
-	const jwksOut = `{"keys":[{"kty":"RSA","alg":"RS256","use":"sig"}]}`
-	script := "#!/bin/sh\n" +
-		"# ignore args, just output deterministic JWKS\n" +
-		"echo '" + jwksOut + "'\n"
-	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
-		t.Fatalf("failed to write fake azwi: %v", err)
-	}
+			fake := filepath.Join(tmpDir, "azwi")
 
-	// Prepend temp dir to PATH
-	origPath := os.Getenv("PATH")
-	os.Setenv("PATH", tmpDir+string(os.PathListSeparator)+origPath)
-	defer os.Setenv("PATH", origPath)
+			By("Creating fake azwi script")
+			const jwksOut = `{"keys":[{"kty":"RSA","alg":"RS256","use":"sig"}]}`
+			script := "#!/bin/sh\n" +
+				"# ignore args, just output deterministic JWKS\n" +
+				"echo '" + jwksOut + "'\n"
 
-	// Call with a dummy PEM string
-	ctx := context.Background()
-	pub := "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv\n-----END PUBLIC KEY-----\n"
+			err = os.WriteFile(fake, []byte(script), 0o755)
+			Expect(err).NotTo(HaveOccurred(), "Failed to write fake azwi script")
 
-	out, err := GenerateJWKSJSONFromPEM(ctx, pub)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+			By("Setting up PATH to use fake azwi")
+			origPath := os.Getenv("PATH")
+			os.Setenv("PATH", tmpDir+string(os.PathListSeparator)+origPath)
+			defer os.Setenv("PATH", origPath)
 
-	// Print JWKS
-	t.Logf("JWKS JSON:\n%s", out)
+			By("Generating JWKS from PEM")
+			ctx := context.Background()
+			// Generate a proper RSA public key for testing
+			priv, err := rsa.GenerateKey(rand.Reader, 2048)
+			Expect(err).NotTo(HaveOccurred(), "Failed to generate RSA key")
 
-	if strings.TrimSpace(out) != jwksOut {
-		t.Fatalf("unexpected jwks output. got=%q want=%q", out, jwksOut)
-	}
-}
+			pubKeyBytes, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+			Expect(err).NotTo(HaveOccurred(), "Failed to marshal public key")
+
+			pubKeyPEM := pem.EncodeToMemory(&pem.Block{
+				Type:  "PUBLIC KEY",
+				Bytes: pubKeyBytes,
+			})
+
+			pub := string(pubKeyPEM)
+
+			out, err := GenerateJWKSJSONFromPEM(ctx, pub)
+			Expect(err).NotTo(HaveOccurred(), "Failed to generate JWKS from PEM")
+
+			By("Validating JWKS output")
+			GinkgoWriter.Printf("JWKS JSON:\n%s\n", out)
+
+			// Parse the JWKS JSON to validate structure
+			var jwks map[string]interface{}
+			err = json.Unmarshal([]byte(out), &jwks)
+			Expect(err).NotTo(HaveOccurred(), "JWKS should be valid JSON")
+
+			// Validate that it has the expected structure
+			Expect(jwks).To(HaveKey("keys"), "JWKS should have 'keys' field")
+			keys, ok := jwks["keys"].([]interface{})
+			Expect(ok).To(BeTrue(), "Keys should be an array")
+			Expect(len(keys)).To(BeNumerically(">", 0), "Should have at least one key")
+
+			// Validate the first key has required fields
+			key, ok := keys[0].(map[string]interface{})
+			Expect(ok).To(BeTrue(), "Key should be an object")
+			Expect(key).To(HaveKey("kty"), "Key should have 'kty' field")
+			Expect(key).To(HaveKey("alg"), "Key should have 'alg' field")
+			Expect(key).To(HaveKey("use"), "Key should have 'use' field")
+			Expect(key["kty"]).To(Equal("RSA"), "Key type should be RSA")
+			Expect(key["alg"]).To(Equal("RS256"), "Algorithm should be RS256")
+			Expect(key["use"]).To(Equal("sig"), "Use should be sig")
+		})
+	})
+})
