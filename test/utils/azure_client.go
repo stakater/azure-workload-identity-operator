@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
@@ -91,7 +92,7 @@ func SetupAzureCredentials(suffix string) (*AzureTestSetup, error) {
 	// Create cleanup function
 	cleanup := func() {
 		// Run teardown script if available
-		teardownScript := filepath.Join(projectRoot, "scripts", "teardown-azure-env.sh")
+		teardownScript := filepath.Join(projectRoot, "scripts", "teardown-env.sh")
 		if _, err := os.Stat(teardownScript); err == nil {
 			cmd := exec.Command("bash", teardownScript, envFile)
 			cmd.Dir = projectRoot
@@ -148,4 +149,113 @@ func validateAzureCredentials(creds *AzureCredentials) error {
 
 	GinkgoWriter.Printf("✓ Azure credentials validated successfully\n")
 	return nil
+}
+
+// RetryConfig holds configuration for retry operations
+type RetryConfig struct {
+	MaxRetries int
+	Delay      time.Duration
+	Operation  string
+}
+
+// RetryWithBackoff executes a function with retry logic and exponential backoff
+func RetryWithBackoff(ctx context.Context, config RetryConfig, operation func() error) error {
+	var lastErr error
+
+	for i := 0; i < config.MaxRetries; i++ {
+		GinkgoWriter.Printf("  %s attempt %d/%d\n", config.Operation, i+1, config.MaxRetries)
+
+		err := operation()
+		if err == nil {
+			GinkgoWriter.Printf("  ✓ %s succeeded\n", config.Operation)
+			return nil
+		}
+
+		lastErr = err
+		GinkgoWriter.Printf("  %s failed: %v\n", config.Operation, err)
+
+		if i < config.MaxRetries-1 {
+			GinkgoWriter.Printf("  Retrying in %v...\n", config.Delay)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(config.Delay):
+				// Continue to next iteration
+			}
+		}
+	}
+
+	return fmt.Errorf("%s failed after %d attempts: %w", config.Operation, config.MaxRetries, lastErr)
+}
+
+// parseEnvFile parses a .env file and returns a map of key-value pairs
+func parseEnvFile(envFile string) (map[string]string, error) {
+	content, err := os.ReadFile(envFile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read env file: %w", err)
+	}
+
+	envVars := make(map[string]string)
+	lines := strings.Split(string(content), "\n")
+
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+
+		parts := strings.SplitN(line, "=", 2)
+		if len(parts) != 2 {
+			continue
+		}
+
+		key := strings.TrimSpace(parts[0])
+		value := strings.TrimSpace(parts[1])
+
+		// Remove quotes if present
+		if len(value) >= 2 && ((value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'')) {
+			value = value[1 : len(value)-1]
+		}
+
+		envVars[key] = value
+	}
+
+	return envVars, nil
+}
+
+// AzureCredentials holds Azure authentication credentials
+type AzureCredentials struct {
+	TenantID       string
+	ClientID       string
+	ClientSecret   string
+	SubscriptionID string
+	ResourceGroup  string
+	Location       string
+	Container      string
+}
+
+// LoadAzureCredentials loads all Azure credentials from a .env file
+func LoadAzureCredentials(envFile string) (*AzureCredentials, error) {
+	envVars, err := parseEnvFile(envFile)
+	if err != nil {
+		return nil, err
+	}
+
+	// Validate required credentials
+	requiredFields := []string{"AZ_TENANT_ID", "AZ_CLIENT_ID", "AZ_CLIENT_SECRET", "AZ_SUBSCRIPTION_ID"}
+	for _, field := range requiredFields {
+		if envVars[field] == "" {
+			return nil, fmt.Errorf("%s is required", field)
+		}
+	}
+
+	return &AzureCredentials{
+		TenantID:       envVars["AZ_TENANT_ID"],
+		ClientID:       envVars["AZ_CLIENT_ID"],
+		ClientSecret:   envVars["AZ_CLIENT_SECRET"],
+		SubscriptionID: envVars["AZ_SUBSCRIPTION_ID"],
+		ResourceGroup:  envVars["AZ_RESOURCE_GROUP"],
+		Location:       envVars["AZ_LOCATION"],
+		Container:      envVars["AZ_CONTAINER"],
+	}, nil
 }

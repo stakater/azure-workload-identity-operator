@@ -4,28 +4,26 @@ metadata:
   name: example-issuer
   namespace: workload-identity-operator
 spec:
-  # Secret selector - searches all namespaces for secrets with these labels
-  # All matching secrets will be merged to provide required configuration
-  # Required keys across all secrets (standard names):
-  #   AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET,
-  #   AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_LOCATION,
-  #   SERVICE_ACCOUNT_SIGNING_KEY
-  secretSelector:
-    matchLabels:
-      app.kubernetes.io/name: workload-identity-operator
-      app.kubernetes.io/component: issuer-config
-      workloadidentity.stakater.com/issuer: example-issuer
-    
-    # Optional: Map standard keys to custom key names in your secrets
-    keyMappings:
-      "SERVICE_ACCOUNT_SIGNING_KEY": "service-account.key"
-      # AZURE_TENANT_ID: "tenantid"
-      # AZURE_CLIENT_ID: "clientid"
-      # AZURE_CLIENT_SECRET: "clientsecret"
-  
-  # Note: Storage account name is auto-generated as: wi<hash-of-namespace/name>
-  # Blob container is fixed as: $web (for static website hosting)
-  
+  # Credential: single secret must contain Azure creds and signing key
+  credential:
+    secretCredential:
+      secretName: issuer-config
+      # Optional key mappings if your secret uses custom keys
+      # keyMappings:
+      #   AZURE_TENANT_ID: "tenantid"
+      #   AZURE_CLIENT_ID: "clientid"
+      #   AZURE_CLIENT_SECRET: "clientsecret"
+      #   SERVICE_ACCOUNT_SIGNING_KEY: "service-account.key"
+
+  # Service account signing key secret (separate reference)
+  serviceAccountSigningKey:
+    secretName: issuer-config
+    namespace: workload-identity-operator
+
+  # Azure placement
+  resourceGroup: "workload-identity-operator"
+  location: "swedencentral"
+
   # Policies
-  creationPolicy: "override"  # "override" updates existing resources, "replace" deletes and recreates
+  creationPolicy: "reuse"     # "reuse" keeps and updates existing resources, "replace" deletes and recreates
   deletionPolicy: "remove"    # "remove" deletes Azure resources on Issuer deletion, "keep" retains them

@@ -1,0 +1,20 @@
+apiVersion: workloadidentity.stakater.com/v1alpha1
+kind: Issuer
+metadata:
+  name: {{ .name }}
+  namespace: {{ .namespace }}
+spec:
+  credential:
+    secretCredential:
+      secretName: {{ .credentialSecretName }}
+
+  serviceAccountSigningKey:
+    secretName: {{ .serviceAccountSigningKeySecretName }}
+    namespace: {{ .serviceAccountSigningKeyNamespace }}
+
+
+  resourceGroup: {{ .resourceGroup }}
+  location: {{ .location }}
+
+  creationPolicy: {{ .creationPolicy }}
+  deletionPolicy: {{ .deletionPolicy }}

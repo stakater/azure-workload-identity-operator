@@ -17,25 +17,19 @@ limitations under the License.
 package utils
 
 import (
-	"context"
 	"fmt"
+	"html/template"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
 	. "github.com/onsi/ginkgo/v2" // nolint:revive,staticcheck
 )
 
 const (
-	certmanagerVersion = "v1.16.3"
-	certmanagerURLTmpl = "https://github.com/cert-manager/cert-manager/releases/download/%s/cert-manager.yaml"
+	defaultKindClusterName = "workload-identity-operator-e2e"
 )
-
-func warnError(err error) {
-	_, _ = fmt.Fprintf(GinkgoWriter, "warning: %v\n", err)
-}
 
 // Run executes the provided command within this context
 func Run(cmd *exec.Cmd) (string, error) {
@@ -57,76 +51,9 @@ func Run(cmd *exec.Cmd) (string, error) {
 	return string(output), nil
 }
 
-// UninstallCertManager uninstalls the cert manager
-func UninstallCertManager() {
-	url := fmt.Sprintf(certmanagerURLTmpl, certmanagerVersion)
-	cmd := exec.Command("kubectl", "delete", "-f", url)
-	if _, err := Run(cmd); err != nil {
-		warnError(err)
-	}
-}
-
-// InstallCertManager installs the cert manager bundle.
-func InstallCertManager() error {
-	url := fmt.Sprintf(certmanagerURLTmpl, certmanagerVersion)
-	cmd := exec.Command("kubectl", "apply", "-f", url)
-	if _, err := Run(cmd); err != nil {
-		return err
-	}
-	// Wait for cert-manager-webhook to be ready, which can take time if cert-manager
-	// was re-installed after uninstalling on a cluster.
-	cmd = exec.Command("kubectl", "wait", "deployment.apps/cert-manager-webhook",
-		"--for", "condition=Available",
-		"--namespace", "cert-manager",
-		"--timeout", "5m",
-	)
-
-	_, err := Run(cmd)
-	return err
-}
-
-// IsCertManagerCRDsInstalled checks if any Cert Manager CRDs are installed
-// by verifying the existence of key CRDs related to Cert Manager.
-func IsCertManagerCRDsInstalled() bool {
-	// List of common Cert Manager CRDs
-	certManagerCRDs := []string{
-		"certificates.cert-manager.io",
-		"issuers.cert-manager.io",
-		"clusterissuers.cert-manager.io",
-		"certificaterequests.cert-manager.io",
-		"orders.acme.cert-manager.io",
-		"challenges.acme.cert-manager.io",
-	}
-
-	// Execute the kubectl command to get all CRDs
-	cmd := exec.Command("kubectl", "get", "crds")
-	output, err := Run(cmd)
-	if err != nil {
-		return false
-	}
-
-	// Check if any of the Cert Manager CRDs are present
-	crdList := GetNonEmptyLines(output)
-	for _, crd := range certManagerCRDs {
-		for _, line := range crdList {
-			if strings.Contains(line, crd) {
-				return true
-			}
-		}
-	}
-
-	return false
-}
-
 // LoadImageToKindClusterWithName loads a local docker image to the kind cluster
 func LoadImageToKindClusterWithName(name string) error {
-	cluster := "kind"
-	if v, ok := os.LookupEnv("KIND_CLUSTER"); ok {
-		cluster = v
-	}
-	kindOptions := []string{"load", "docker-image", name, "--name", cluster}
-	cmd := exec.Command("kind", kindOptions...)
-	_, err := Run(cmd)
+	_, err := RunCmd("kind", "load", "docker-image", name, "--name", getKindClusterName())
 	return err
 }
 
@@ -142,78 +69,6 @@ func GetNonEmptyLines(output string) []string {
 	}
 
 	return res
-}
-
-// parseEnvFile parses a .env file and returns a map of key-value pairs
-func parseEnvFile(envFile string) (map[string]string, error) {
-	content, err := os.ReadFile(envFile)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read env file: %w", err)
-	}
-
-	envVars := make(map[string]string)
-	lines := strings.Split(string(content), "\n")
-
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) != 2 {
-			continue
-		}
-
-		key := strings.TrimSpace(parts[0])
-		value := strings.TrimSpace(parts[1])
-
-		// Remove quotes if present
-		if len(value) >= 2 && ((value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'')) {
-			value = value[1 : len(value)-1]
-		}
-
-		envVars[key] = value
-	}
-
-	return envVars, nil
-}
-
-// AzureCredentials holds Azure authentication credentials
-type AzureCredentials struct {
-	TenantID       string
-	ClientID       string
-	ClientSecret   string
-	SubscriptionID string
-	ResourceGroup  string
-	Location       string
-	Container      string
-}
-
-// LoadAzureCredentials loads all Azure credentials from a .env file
-func LoadAzureCredentials(envFile string) (*AzureCredentials, error) {
-	envVars, err := parseEnvFile(envFile)
-	if err != nil {
-		return nil, err
-	}
-
-	// Validate required credentials
-	requiredFields := []string{"AZ_TENANT_ID", "AZ_CLIENT_ID", "AZ_CLIENT_SECRET", "AZ_SUBSCRIPTION_ID"}
-	for _, field := range requiredFields {
-		if envVars[field] == "" {
-			return nil, fmt.Errorf("%s is required", field)
-		}
-	}
-
-	return &AzureCredentials{
-		TenantID:       envVars["AZ_TENANT_ID"],
-		ClientID:       envVars["AZ_CLIENT_ID"],
-		ClientSecret:   envVars["AZ_CLIENT_SECRET"],
-		SubscriptionID: envVars["AZ_SUBSCRIPTION_ID"],
-		ResourceGroup:  envVars["AZ_RESOURCE_GROUP"],
-		Location:       envVars["AZ_LOCATION"],
-		Container:      envVars["AZ_CONTAINER"],
-	}, nil
 }
 
 // GetProjectRoot finds the project root directory
@@ -237,39 +92,117 @@ func GetProjectRoot() (string, error) {
 	}
 }
 
-// RetryConfig holds configuration for retry operations
-type RetryConfig struct {
-	MaxRetries int
-	Delay      time.Duration
-	Operation  string
+// getKindClusterName returns the kind cluster name from env or default
+func getKindClusterName() string {
+	if v, ok := os.LookupEnv("KIND_CLUSTER"); ok {
+		return v
+	}
+	return defaultKindClusterName
 }
 
-// RetryWithBackoff executes a function with retry logic and exponential backoff
-func RetryWithBackoff(ctx context.Context, config RetryConfig, operation func() error) error {
-	var lastErr error
-
-	for i := 0; i < config.MaxRetries; i++ {
-		GinkgoWriter.Printf("  %s attempt %d/%d\n", config.Operation, i+1, config.MaxRetries)
-
-		err := operation()
-		if err == nil {
-			GinkgoWriter.Printf("  ✓ %s succeeded\n", config.Operation)
-			return nil
+// hasKubectlContext checks if kubectl args already contain a context flag
+func hasKubectlContext(args []string) bool {
+	for i, arg := range args {
+		if arg == "--context" || arg == "-c" || strings.HasPrefix(arg, "--context=") {
+			return true
 		}
-
-		lastErr = err
-		GinkgoWriter.Printf("  %s failed: %v\n", config.Operation, err)
-
-		if i < config.MaxRetries-1 {
-			GinkgoWriter.Printf("  Retrying in %v...\n", config.Delay)
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(config.Delay):
-				// Continue to next iteration
-			}
+		if i > 0 && (args[i-1] == "--context" || args[i-1] == "-c") {
+			return true
 		}
 	}
+	return false
+}
 
-	return fmt.Errorf("%s failed after %d attempts: %w", config.Operation, config.MaxRetries, lastErr)
+// RunCmd runs a command, returns combined stdout+stderr, and prints output only on error
+func RunCmd(name string, args ...string) (string, error) {
+	dir, _ := GetProjectRoot()
+
+	// For kubectl commands, ensure we use the correct kind cluster context
+	if name == "kubectl" && !hasKubectlContext(args) {
+		context := fmt.Sprintf("kind-%s", getKindClusterName())
+		args = append([]string{"--context", context}, args...)
+	}
+
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GO111MODULE=on")
+	var outBuf, errBuf strings.Builder
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err := cmd.Run()
+	output := outBuf.String() + errBuf.String()
+	if err != nil {
+		fmt.Fprintf(os.Stdout, "%s", output)
+	}
+	return output, err
+}
+
+// ReadEnvFileToMap reads a .env-style file from the project root and returns a key/value map.
+// Supports lines like KEY=VALUE, ignores empty lines and # comments, and strips optional quotes.
+func ReadEnvFile(path string) (map[string]string, error) {
+	dir, _ := GetProjectRoot()
+	content, err := os.ReadFile(filepath.Join(dir, path))
+	if err != nil {
+		return nil, err
+	}
+
+	env := make(map[string]string)
+	lines := strings.Split(string(content), "\n")
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "export ") {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+		}
+		parts := strings.SplitN(line, "=", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		key := strings.TrimSpace(parts[0])
+		val := strings.TrimSpace(parts[1])
+		// Strip surrounding single or double quotes
+		if len(val) >= 2 {
+			if (strings.HasPrefix(val, "\"") && strings.HasSuffix(val, "\"")) ||
+				(strings.HasPrefix(val, "'") && strings.HasSuffix(val, "'")) {
+				val = val[1 : len(val)-1]
+			}
+		}
+		env[key] = val
+	}
+	return env, nil
+}
+
+func DeployTemplateFile(path string, data map[string]string) (string, error) {
+	dir, _ := GetProjectRoot()
+	content, err := os.ReadFile(filepath.Join(dir, path))
+	if err != nil {
+		return "", err
+	}
+
+	tmpl, err := template.New("template").Parse(string(content))
+	if err != nil {
+		return "", err
+	}
+	var result strings.Builder
+	if err := tmpl.Execute(&result, data); err != nil {
+		return "", err
+	}
+	// Apply rendered manifest directly via stdin with correct kind cluster context
+	context := fmt.Sprintf("kind-%s", getKindClusterName())
+	cmd := exec.Command("kubectl", "--context", context, "apply", "-f", "-")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GO111MODULE=on")
+	cmd.Stdin = strings.NewReader(result.String())
+	var outBuf, errBuf strings.Builder
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		output := outBuf.String() + errBuf.String()
+		// Print output for debugging and return error with context
+		fmt.Fprintf(os.Stdout, "%s", output)
+		return output, err
+	}
+	return outBuf.String(), nil
 }

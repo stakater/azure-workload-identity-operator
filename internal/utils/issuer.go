@@ -14,9 +14,15 @@ import (
 	"os/exec"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workloadidentityv1alpha1 "github.com/stakater/workload-identity-operator/api/v1alpha1"
+)
+
+const (
+	ServiceAccountSigningKey = "SERVICE_ACCOUNT_SIGNING_KEY"
 )
 
 // JWKS represents a JSON Web Key Set
@@ -202,20 +208,15 @@ func GetSASigningKey(config *IssuerConfig) string {
 	return config.SigningKey
 }
 
-// GetSASigningKeyFromIssuer fetches config and returns the signing key.
-// Deprecated: Use GetIssuerConfig once and pass the config around instead.
-func GetSASigningKeyFromIssuer(ctx context.Context, k8sClient client.Client, issuer *workloadidentityv1alpha1.Issuer) (string, error) {
-	config, err := GetIssuerConfig(ctx, k8sClient, issuer)
-	if err != nil {
-		return "", fmt.Errorf("failed to get issuer config: %w", err)
-	}
-	return config.SigningKey, nil
-}
-
 // GenerateIssuerPublicKey generates the public key from the private signing key in IssuerConfig.
 // Returns the public key in PEM format.
-func GenerateIssuerPublicKey(ctx context.Context, config *IssuerConfig) (string, error) {
-	privateKeyPEM := config.SigningKey
+func GenerateIssuerPublicKey(ctx context.Context, k8sClient client.Client, issuer *workloadidentityv1alpha1.Issuer) (string, error) {
+	serets := &corev1.Secret{}
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: issuer.Spec.ServiceAccountSigningSecret.SecretName, Namespace: issuer.Spec.ServiceAccountSigningSecret.Namespace}, serets); err != nil {
+		return "", fmt.Errorf("failed to get secret %s in namespace %s: %w", issuer.Spec.ServiceAccountSigningSecret.SecretName, issuer.Spec.ServiceAccountSigningSecret.Namespace, err)
+	}
+
+	privateKeyPEM := string(serets.Data[ServiceAccountSigningKey])
 
 	// Extract public key from private key
 	publicKeyPEM, err := ExtractPublicKeyFromPrivateKey(ctx, privateKeyPEM)

@@ -8,7 +8,6 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
-	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/authorization/armauthorization"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/msi/armmsi"
 	corev1 "k8s.io/api/core/v1"
@@ -59,27 +58,25 @@ type ResourceTag struct {
 	CRUID        string
 }
 
-// NewAzureWorkloadIdentityClient creates a new Azure workload identity client
-func NewAzureWorkloadIdentityClient(credentials AzureCredentials, subscriptionID, tenantID string, k8sClient client.Client) (*AzureWorkloadIdentityClient, error) {
-	cred, err := azidentity.NewClientSecretCredential(tenantID, credentials.ClientID, credentials.ClientSecret, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create Azure credential: %w", err)
-	}
+// NewAzureWorkloadIdentityClient creates a new Azure workload identity client using AzureClient
+func NewAzureWorkloadIdentityClient(azureClient *AzureClient, k8sClient client.Client) (*AzureWorkloadIdentityClient, error) {
+	// Use the credential from AzureClient
+	cred := azureClient.Credential
 
-	userAssignedIdentityClient, err := armmsi.NewUserAssignedIdentitiesClient(subscriptionID, cred, nil)
+	userAssignedIdentityClient, err := armmsi.NewUserAssignedIdentitiesClient(azureClient.Config.SubscriptionID, cred, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create user assigned identity client: %w", err)
 	}
 
-	roleAssignmentsClient, err := armauthorization.NewRoleAssignmentsClient(subscriptionID, cred, nil)
+	roleAssignmentsClient, err := armauthorization.NewRoleAssignmentsClient(azureClient.Config.SubscriptionID, cred, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create role assignments client: %w", err)
 	}
 
 	return &AzureWorkloadIdentityClient{
 		credential:                 cred,
-		subscriptionID:             subscriptionID,
-		tenantID:                   tenantID,
+		subscriptionID:             azureClient.Config.SubscriptionID,
+		tenantID:                   azureClient.Config.TenantID,
 		userAssignedIdentityClient: userAssignedIdentityClient,
 		roleAssignmentsClient:      roleAssignmentsClient,
 		k8sClient:                  k8sClient,

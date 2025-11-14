@@ -50,13 +50,45 @@ spec:
             description: IssuerSpec defines the desired state of Issuer.
             properties:
               creationPolicy:
-                default: override
+                default: reuse
                 description: CreationPolicy specifies how to handle resource creation
                   (override or replace)
                 enum:
-                - override
+                - reuse
                 - replace
                 type: string
+              credential:
+                description: Credential defines how to authenticate with Azure
+                properties:
+                  secretCredential:
+                    description: SecretCredential uses a secret containing Azure credentials
+                    properties:
+                      keyMappings:
+                        additionalProperties:
+                          type: string
+                        description: |-
+                          KeyMappings allows custom key names in the secret
+                          Maps from standard key names to custom key names in the secret
+                        type: object
+                      secretName:
+                        description: SecretName is the name of the secret containing
+                          Azure credentials
+                        type: string
+                    required:
+                    - secretName
+                    type: object
+                  serviceAccountCredential:
+                    description: ServiceAccountCredential uses an existing service
+                      account for authentication
+                    properties:
+                      serviceAccountName:
+                        description: ServiceAccountName is the name of the existing
+                          service account
+                        type: string
+                    required:
+                    - serviceAccountName
+                    type: object
+                type: object
               deletionPolicy:
                 default: remove
                 description: DeletionPolicy specifies how to handle resource deletion
@@ -65,37 +97,42 @@ spec:
                 - remove
                 - keep
                 type: string
-              secretSelector:
-                description: |-
-                  SecretSelector selects secrets that contain required configuration
-                  All secrets with this label will be merged to provide: AZURE_TENANT_ID, AZURE_CLIENT_ID,
-                  AZURE_CLIENT_SECRET, AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_LOCATION,
-                  and SERVICE_ACCOUNT_SIGNING_KEY
+              location:
+                description: Location is the Azure location where resources will be
+                  created
+                type: string
+              resourceGroup:
+                description: ResourceGroup is the Azure resource group where resources
+                  will be created
+                type: string
+              serviceAccountSigningSecret:
+                description: ServiceAccountSigningKey is the secret containing the
+                  service account signing key
                 properties:
                   keyMappings:
                     additionalProperties:
                       type: string
                     description: |-
-                      KeyMappings allows custom key names in secrets
-                      Maps from standard key names to custom key names in secrets
-                      Example: {"AZURE_TENANT_ID": "tenantid"} will look for "tenantid" in secrets
-                      If not specified, uses standard key names:
-                        AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET,
-                        AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_LOCATION,
-                        SERVICE_ACCOUNT_SIGNING_KEY
+                      KeyMappings allows custom key names in the secret
+                      Maps from standard key names to custom key names in the secret
                     type: object
-                  matchLabels:
-                    additionalProperties:
-                      type: string
-                    description: |-
-                      MatchLabels is a map of {key,value} pairs to match secrets
-                      All secrets matching these labels across all namespaces will be used
-                    type: object
+                  namespace:
+                    description: Namespace is the namespace of the secret containing
+                      the service account signing key
+                    type: string
+                  secretName:
+                    description: SecretName is the name of the secret containing the
+                      service account signing key
+                    type: string
                 required:
-                - matchLabels
+                - namespace
+                - secretName
                 type: object
             required:
-            - secretSelector
+            - credential
+            - location
+            - resourceGroup
+            - serviceAccountSigningSecret
             type: object
           status:
             description: IssuerStatus defines the observed state of Issuer.
@@ -104,18 +141,11 @@ spec:
                 description: AzureResourcesCreated tracks the Azure resources created
                   by this issuer
                 items:
-                  description: AzureResource represents an Azure resource created
-                    by the issuer
                   properties:
                     location:
                       description: Location of the resource (for resources that have
                         location)
                       type: string
-                    metadata:
-                      additionalProperties:
-                        type: string
-                      description: Additional metadata about the resource
-                      type: object
                     name:
                       description: Name of the Azure resource
                       type: string

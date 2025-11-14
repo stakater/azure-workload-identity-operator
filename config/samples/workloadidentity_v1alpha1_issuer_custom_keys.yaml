@@ -4,27 +4,29 @@ metadata:
   name: example-issuer-custom-keys
   namespace: workload-identity-operator
 spec:
-  # Secret selector with custom key mappings
-  # This example shows how to use secrets with custom key names
-  secretSelector:
-    matchLabels:
-      app.kubernetes.io/name: workload-identity-operator
-      app.kubernetes.io/component: issuer-config
-      workloadidentity.stakater.com/issuer: example-issuer
-    # Map standard keys to custom key names in secrets
+  # Credential: single secret + custom key mappings
+  credential:
+    secretCredential:
+      secretName: issuer-config
+      keyMappings:
+        AZURE_TENANT_ID: "tenantid"
+        AZURE_CLIENT_ID: "clientid"
+        AZURE_CLIENT_SECRET: "clientsecret"
+        SERVICE_ACCOUNT_SIGNING_KEY: "sakey"
+        AZURE_SUBSCRIPTION_ID: "subscription"
+
+  # Service account signing key secret (separate reference) with custom key mapping
+  serviceAccountSigningKey:
+    secretName: issuer-config
+    namespace: workload-identity-operator
     keyMappings:
-      AZURE_TENANT_ID: "tenantid"
-      AZURE_CLIENT_ID: "clientid"
-      AZURE_CLIENT_SECRET: "clientsecret"
-      AZURE_SUBSCRIPTION_ID: "subscription"
-      AZURE_RESOURCE_GROUP: "resourcegroup"
-      AZURE_LOCATION: "region"
       SERVICE_ACCOUNT_SIGNING_KEY: "sakey"
-  
-  # Note: Storage account name is auto-generated as: wi<hash-of-namespace/name>
-  # Blob container is fixed as: $web (for static website hosting)
-  
+
+  # Azure placement
+  resourceGroup: "workload-identity-operator"
+  location: "swedencentral"
+
   # Policies
-  creationPolicy: "override"  # "override" updates existing resources, "replace" deletes and recreates
+  creationPolicy: "reuse"     # "reuse" keeps and updates existing resources, "replace" deletes and recreates
   deletionPolicy: "remove"    # "remove" deletes Azure resources on Issuer deletion, "keep" retains them
 

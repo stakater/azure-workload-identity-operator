@@ -25,16 +25,25 @@ import (
 
 // IssuerSpec defines the desired state of Issuer.
 type IssuerSpec struct {
-	// SecretSelector selects secrets that contain required configuration
-	// All secrets with this label will be merged to provide: AZURE_TENANT_ID, AZURE_CLIENT_ID,
-	// AZURE_CLIENT_SECRET, AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_LOCATION,
-	// and SERVICE_ACCOUNT_SIGNING_KEY
+	// Credential defines how to authenticate with Azure
 	// +kubebuilder:validation:Required
-	SecretSelector *SecretSelector `json:"secretSelector"`
+	Credential AzureCredential `json:"credential"`
+
+	// ServiceAccountSigningKey is the secret containing the service account signing key
+	// +kubebuilder:validation:Required
+	ServiceAccountSigningSecret SecretReference `json:"serviceAccountSigningSecret"`
+
+	// ResourceGroup is the Azure resource group where resources will be created
+	// +kubebuilder:validation:Required
+	ResourceGroup string `json:"resourceGroup"`
+
+	// Location is the Azure location where resources will be created
+	// +kubebuilder:validation:Required
+	Location string `json:"location"`
 
 	// CreationPolicy specifies how to handle resource creation (override or replace)
-	// +kubebuilder:validation:Enum=override;replace
-	// +kubebuilder:default=override
+	// +kubebuilder:validation:Enum=reuse;replace
+	// +kubebuilder:default=reuse
 	CreationPolicy string `json:"creationPolicy,omitempty"`
 
 	// DeletionPolicy specifies how to handle resource deletion (remove or keep)
@@ -43,45 +52,19 @@ type IssuerSpec struct {
 	DeletionPolicy string `json:"deletionPolicy,omitempty"`
 }
 
-// SecretSelector selects secrets based on labels across all namespaces
-type SecretSelector struct {
-	// MatchLabels is a map of {key,value} pairs to match secrets
-	// All secrets matching these labels across all namespaces will be used
+type SecretReference struct {
+	// SecretName is the name of the secret containing the service account signing key
 	// +kubebuilder:validation:Required
-	MatchLabels map[string]string `json:"matchLabels"`
+	SecretName string `json:"secretName"`
 
-	// KeyMappings allows custom key names in secrets
-	// Maps from standard key names to custom key names in secrets
-	// Example: {"AZURE_TENANT_ID": "tenantid"} will look for "tenantid" in secrets
-	// If not specified, uses standard key names:
-	//   AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET,
-	//   AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_LOCATION,
-	//   SERVICE_ACCOUNT_SIGNING_KEY
+	// Namespace is the namespace of the secret containing the service account signing key
+	// +kubebuilder:validation:Required
+	Namespace string `json:"namespace"`
+
+	// KeyMappings allows custom key names in the secret
+	// Maps from standard key names to custom key names in the secret
 	// +optional
 	KeyMappings map[string]string `json:"keyMappings,omitempty"`
-}
-
-// AzureResource represents an Azure resource created by the issuer
-type AzureResource struct {
-	// Type of the Azure resource (e.g., "ResourceGroup", "StorageAccount", "BlobContainer")
-	// +kubebuilder:validation:Required
-	Type string `json:"type"`
-
-	// Name of the Azure resource
-	// +kubebuilder:validation:Required
-	Name string `json:"name"`
-
-	// ResourceGroup where the resource is located
-	// +kubebuilder:validation:Required
-	ResourceGroup string `json:"resourceGroup"`
-
-	// Location of the resource (for resources that have location)
-	// +optional
-	Location string `json:"location,omitempty"`
-
-	// Additional metadata about the resource
-	// +optional
-	Metadata map[string]string `json:"metadata,omitempty"`
 }
 
 // IssuerStatus defines the observed state of Issuer.
@@ -102,7 +85,7 @@ type IssuerStatus struct {
 
 	// AzureResourcesCreated tracks the Azure resources created by this issuer
 	// +optional
-	AzureResourcesCreated []AzureResource `json:"azureResourcesCreated,omitempty"`
+	AzureResourcesCreated []AzureIssuerResource `json:"azureResourcesCreated,omitempty"`
 }
 
 // IssuerCondition describes the state of the issuer at a certain point
@@ -124,6 +107,24 @@ type IssuerCondition struct {
 	// A human readable message indicating details about the transition
 	// +optional
 	Message string `json:"message,omitempty"`
+}
+
+type AzureIssuerResource struct {
+	// Type of the Azure resource (e.g., "ResourceGroup", "StorageAccount", "BlobContainer")
+	// +kubebuilder:validation:Required
+	Type string `json:"type"`
+
+	// Name of the Azure resource
+	// +kubebuilder:validation:Required
+	Name string `json:"name"`
+
+	// ResourceGroup where the resource is located
+	// +kubebuilder:validation:Required
+	ResourceGroup string `json:"resourceGroup"`
+
+	// Location of the resource (for resources that have location)
+	// +optional
+	Location string `json:"location,omitempty"`
 }
 
 // IssuerConditionType represents the condition type

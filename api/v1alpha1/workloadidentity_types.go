@@ -35,7 +35,7 @@ type WorkloadidentitySpec struct {
 
 	// Credential defines how to authenticate with Azure
 	// +kubebuilder:validation:Required
-	Credential WorkloadIdentityCredential `json:"credential"`
+	Credential AzureCredential `json:"credential"`
 
 	// Permissions defines the Azure roles and permissions to assign to the workload identity
 	// +optional
@@ -56,8 +56,8 @@ type WorkloadidentitySpec struct {
 	IssuerRef IssuerReference `json:"issuerRef"`
 }
 
-// WorkloadIdentityCredential defines how to authenticate with Azure
-type WorkloadIdentityCredential struct {
+// AzureCredential defines how to authenticate with Azure
+type AzureCredential struct {
 	// ServiceAccountCredential uses an existing service account for authentication
 	// +optional
 	ServiceAccountCredential *ServiceAccountCredential `json:"serviceAccountCredential,omitempty"`
@@ -165,7 +165,18 @@ type WorkloadidentityStatus struct {
 
 	// AzureResourcesCreated tracks the Azure resources created by this workload identity
 	// +optional
-	AzureResourcesCreated []AzureResource `json:"azureResourcesCreated,omitempty"`
+	AzureResourcesCreated []AzureWorkloadIdentityResource `json:"azureResourcesCreated,omitempty"`
+}
+
+type AzureWorkloadIdentityResource struct {
+
+	// Name of the Azure resource
+	// +kubebuilder:validation:Required
+	Name string `json:"name"`
+
+	// ResourceGroup where the resource is located
+	// +kubebuilder:validation:Required
+	ResourceGroup string `json:"resourceGroup"`
 }
 
 // WorkloadIdentityCondition describes the state of the workload identity at a certain point

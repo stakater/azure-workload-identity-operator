@@ -14,7 +14,20 @@ spec:
     singular: workloadidentity
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.targetNamespace
+      name: Target Namespace
+      type: string
+    - jsonPath: .spec.serviceAccountName
+      name: Service Account
+      type: string
+    - jsonPath: .status.conditions[?(@.type=='Ready')].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: Workloadidentity is the Schema for the workloadidentities API.
@@ -39,13 +52,219 @@ spec:
           spec:
             description: WorkloadidentitySpec defines the desired state of Workloadidentity.
             properties:
-              foo:
-                description: Foo is an example field of Workloadidentity. Edit workloadidentity_types.go
-                  to remove/update
+              creationPolicy:
+                default: create
+                description: CreationPolicy specifies how to handle Azure resource
+                  creation
+                enum:
+                - create
+                - update
+                - migrate
                 type: string
+              credential:
+                description: Credential defines how to authenticate with Azure
+                properties:
+                  secretCredential:
+                    description: SecretCredential uses a secret containing Azure credentials
+                    properties:
+                      keyMappings:
+                        additionalProperties:
+                          type: string
+                        description: |-
+                          KeyMappings allows custom key names in the secret
+                          Maps from standard key names to custom key names in the secret
+                        type: object
+                      secretName:
+                        description: SecretName is the name of the secret containing
+                          Azure credentials
+                        type: string
+                    required:
+                    - secretName
+                    type: object
+                  serviceAccountCredential:
+                    description: ServiceAccountCredential uses an existing service
+                      account for authentication
+                    properties:
+                      serviceAccountName:
+                        description: ServiceAccountName is the name of the existing
+                          service account
+                        type: string
+                    required:
+                    - serviceAccountName
+                    type: object
+                type: object
+              deletionPolicy:
+                default: remove
+                description: DeletionPolicy specifies how to handle Azure resource
+                  deletion
+                enum:
+                - remove
+                - keep
+                type: string
+              issuerRef:
+                description: IssuerRef references the Issuer resource that provides
+                  Azure credentials
+                properties:
+                  name:
+                    description: Name is the name of the Issuer resource
+                    type: string
+                  namespace:
+                    description: Namespace is the namespace of the Issuer resource
+                    type: string
+                required:
+                - name
+                type: object
+              permissions:
+                description: Permissions defines the Azure roles and permissions to
+                  assign to the workload identity
+                items:
+                  description: WorkloadIdentityPermission defines Azure roles and
+                    permissions
+                  properties:
+                    description:
+                      description: |-
+                        Description is an optional description for the role assignment
+                        Supports Go templating with data from secrets/configmaps
+                      type: string
+                    roleDefinitionId:
+                      description: |-
+                        RoleDefinitionId is the Azure role definition ID to assign
+                        Supports Go templating with data from secrets/configmaps
+                      type: string
+                    scope:
+                      description: |-
+                        Scope is the Azure scope where the role should be assigned
+                        Supports Go templating with data from secrets/configmaps
+                      type: string
+                    templateDataSources:
+                      description: TemplateDataSources defines data sources for Go
+                        templating
+                      properties:
+                        configMaps:
+                          description: ConfigMaps is a list of configmaps to use as
+                            template data sources
+                          items:
+                            description: TemplateDataSource defines a single data
+                              source for templating
+                            properties:
+                              keyMappings:
+                                additionalProperties:
+                                  type: string
+                                description: |-
+                                  KeyMappings allows custom key names in the data source
+                                  Maps from template variable names to actual keys in the secret/configmap
+                                  If not specified, uses the key names as template variables
+                                type: object
+                              name:
+                                description: Name is the name of the secret or configmap
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          type: array
+                        secrets:
+                          description: Secrets is a list of secrets to use as template
+                            data sources
+                          items:
+                            description: TemplateDataSource defines a single data
+                              source for templating
+                            properties:
+                              keyMappings:
+                                additionalProperties:
+                                  type: string
+                                description: |-
+                                  KeyMappings allows custom key names in the data source
+                                  Maps from template variable names to actual keys in the secret/configmap
+                                  If not specified, uses the key names as template variables
+                                type: object
+                              name:
+                                description: Name is the name of the secret or configmap
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          type: array
+                      type: object
+                  required:
+                  - roleDefinitionId
+                  - scope
+                  type: object
+                type: array
+              serviceAccountName:
+                description: ServiceAccountName is the name of the service account
+                  to create in the target namespace
+                type: string
+              targetNamespace:
+                description: TargetNamespace is the namespace where the service account
+                  will be created
+                type: string
+            required:
+            - credential
+            - issuerRef
+            - serviceAccountName
+            - targetNamespace
             type: object
           status:
             description: WorkloadidentityStatus defines the observed state of Workloadidentity.
+            properties:
+              azureResourcesCreated:
+                description: AzureResourcesCreated tracks the Azure resources created
+                  by this workload identity
+                items:
+                  properties:
+                    name:
+                      description: Name of the Azure resource
+                      type: string
+                    resourceGroup:
+                      description: ResourceGroup where the resource is located
+                      type: string
+                  required:
+                  - name
+                  - resourceGroup
+                  type: object
+                type: array
+              conditions:
+                description: Conditions represent the latest available observations
+                  of the workload identity's state
+                items:
+                  description: WorkloadIdentityCondition describes the state of the
+                    workload identity at a certain point
+                  properties:
+                    lastTransitionTime:
+                      description: Last time the condition transitioned from one status
+                        to another
+                      format: date-time
+                      type: string
+                    message:
+                      description: A human readable message indicating details about
+                        the transition
+                      type: string
+                    reason:
+                      description: The reason for the condition's last transition
+                      type: string
+                    status:
+                      description: Status of the condition, one of True, False, Unknown
+                      type: string
+                    type:
+                      description: Type of workload identity condition
+                      type: string
+                  required:
+                  - status
+                  - type
+                  type: object
+                type: array
+              observedGeneration:
+                description: ObservedGeneration reflects the generation of the most
+                  recently observed WorkloadIdentity
+                format: int64
+                type: integer
+              serviceAccountCreated:
+                description: ServiceAccountCreated indicates if the service account
+                  was created successfully
+                type: boolean
+              workloadIdentityId:
+                description: WorkloadIdentityId is the Azure workload identity ID
+                type: string
             type: object
         type: object
     served: true
