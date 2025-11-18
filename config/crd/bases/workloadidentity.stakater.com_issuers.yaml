@@ -49,13 +49,11 @@ spec:
           spec:
             description: IssuerSpec defines the desired state of Issuer.
             properties:
-              creationPolicy:
-                default: reuse
-                description: CreationPolicy specifies how to handle resource creation
-                  (override or replace)
-                enum:
-                - reuse
-                - replace
+              blobContainerName:
+                default: oidc
+                description: |-
+                  BlobContainerName is the name of the Azure blob container where resources will be created.
+                  Defaults to "oidc" if omitted.
                 type: string
               credential:
                 description: Credential defines how to authenticate with Azure
@@ -90,24 +88,29 @@ spec:
                     type: object
                 type: object
               deletionPolicy:
-                default: remove
-                description: DeletionPolicy specifies how to handle resource deletion
-                  (remove or keep)
+                default: keep
+                description: |-
+                  DeletionPolicy specifies how to handle resource deletion (remove or keep).
+                  Defaults to "remove" (i.e. delete Azure resources) if left empty.
                 enum:
                 - remove
                 - keep
                 type: string
               location:
-                description: Location is the Azure location where resources will be
-                  created
+                default: swedencentral
+                description: |-
+                  Location is the Azure location where resources will be created.
+                  Defaults to "swedencentral" when not specified.
                 type: string
               resourceGroup:
-                description: ResourceGroup is the Azure resource group where resources
-                  will be created
+                default: workload-identity-operator
+                description: |-
+                  ResourceGroup is the Azure resource group where resources will be created.
+                  Defaults to "workload-identity-operator" if omitted.
                 type: string
               serviceAccountSigningSecret:
-                description: ServiceAccountSigningKey is the secret containing the
-                  service account signing key
+                description: ServiceAccountSigningSecret is the secret containing
+                  the service account signing key
                 properties:
                   keyMappings:
                     additionalProperties:
@@ -128,11 +131,19 @@ spec:
                 - namespace
                 - secretName
                 type: object
+              storageAccountName:
+                default: wiissuer
+                description: |-
+                  StorageAccountName is the name of the Azure storage account where resources will be created.
+                  Defaults to "wiissuer" if omitted.
+                type: string
             required:
+            - blobContainerName
             - credential
             - location
             - resourceGroup
             - serviceAccountSigningSecret
+            - storageAccountName
             type: object
           status:
             description: IssuerStatus defines the observed state of Issuer.

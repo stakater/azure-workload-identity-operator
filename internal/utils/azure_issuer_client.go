@@ -2,10 +2,11 @@ package utils
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
-	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resourcegraph/armresourcegraph"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armresources"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
@@ -22,7 +23,7 @@ type AzureIssuerClient struct {
 	blobContainersClient *armstorage.BlobContainersClient
 }
 
-func NewAzureIssuerClient(credential *AzureClientCredential) (*AzureIssuerClient, error) {
+func NewAzureIssuerClient(credential *AzureClientCredential, issuer *wi.Issuer) (*AzureIssuerClient, error) {
 
 	resourceGroupClient, err := armresources.NewResourceGroupsClient(credential.Credential.SubscriptionID, credential.Credential.Token, nil)
 	if err != nil {
@@ -40,6 +41,7 @@ func NewAzureIssuerClient(credential *AzureClientCredential) (*AzureIssuerClient
 	}
 
 	return &AzureIssuerClient{
+		Issuer:               issuer,
 		Credential:           credential,
 		resourceGroupClient:  resourceGroupClient,
 		storageClient:        storageClient,
@@ -47,146 +49,78 @@ func NewAzureIssuerClient(credential *AzureClientCredential) (*AzureIssuerClient
 	}, nil
 }
 
-// Find all resources created with the issuer tags
-func (c *AzureIssuerClient) GetAllCreatedResources(ctx context.Context) ([]wi.AzureIssuerResource, error) {
-	var resources []wi.AzureIssuerResource
-
-	client, err := armresourcegraph.NewClient(c.Credential.Credential.Token, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create resource graph client: %w", err)
-	}
-
-	// Build where clauses using getResourceTags
-	tagFilters := c.getResourceTags()
-	where := ""
-	first := true
-	for k, v := range tagFilters {
-		clause := fmt.Sprintf("tostring(tags[\"%s\"]) == \"%s\"", k, *v)
-		if first {
-			where = clause
-			first = false
-		} else {
-			where += "\n  and " + clause
-		}
-	}
-
-	query := fmt.Sprintf("Resources\n| where %s\n| project type, name, resourceGroup, location\n", where)
-
-	resp, err := client.Resources(ctx, armresourcegraph.QueryRequest{
-		Subscriptions: []*string{to.Ptr(c.Credential.Credential.SubscriptionID)},
-		Query:         to.Ptr(query),
-		Options: &armresourcegraph.QueryRequestOptions{
-			ResultFormat: to.Ptr(armresourcegraph.ResultFormatObjectArray),
-		},
-	}, nil)
-	if err != nil {
-		return nil, fmt.Errorf("resource graph query failed: %w", err)
-	}
-
-	// Parse results
-	switch rows := resp.Data.(type) {
-	case []interface{}:
-		for _, r := range rows {
-			m, ok := r.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			resources = append(resources, wi.AzureIssuerResource{
-				Type:          fmt.Sprint(m["type"]),
-				Name:          fmt.Sprint(m["name"]),
-				ResourceGroup: fmt.Sprint(m["resourceGroup"]),
-				Location:      fmt.Sprint(m["location"]),
-			})
-		}
-	case []map[string]interface{}:
-		for _, m := range rows {
-			resources = append(resources, wi.AzureIssuerResource{
-				Type:          fmt.Sprint(m["type"]),
-				Name:          fmt.Sprint(m["name"]),
-				ResourceGroup: fmt.Sprint(m["resourceGroup"]),
-				Location:      fmt.Sprint(m["location"]),
-			})
-		}
-	default:
-		// No results or unexpected format
-	}
-
-	return resources, nil
-}
-
 func (c *AzureIssuerClient) Delete(ctx context.Context) error {
-	exists, owned, err := c.isResourceGroupExists(ctx)
+	resourceGroup, owned, err := c.isResourceGroupExists(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to check if resource group exists: %w", err)
 	}
 
-	if exists && owned {
-		_, err = c.resourceGroupClient.BeginDelete(ctx, c.getResourceGroupName(), nil)
-		if err != nil {
-			return fmt.Errorf("failed to delete resource group: %w", err)
-		}
+	if resourceGroup == nil {
 		return nil
 	}
 
-	exists, owned, err = c.isStorageAccountExists(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to check if storage account exists: %w", err)
+	if owned {
+		poller, err := c.resourceGroupClient.BeginDelete(ctx, c.getResourceGroupName(), nil)
+		if err != nil {
+			return err
+		}
+		if _, err = poller.PollUntilDone(ctx, nil); err != nil {
+			return err
+		}
 	}
 
-	if exists && owned {
+	storageAccount, owned, err := c.isStorageAccountExists(ctx)
+	if err != nil {
+		return err
+	}
+
+	if storageAccount == nil {
+		return nil
+	}
+
+	if owned {
 		_, err = c.storageClient.Delete(ctx, c.getResourceGroupName(), c.getStorageAccountName(), nil)
 		if err != nil {
-			return fmt.Errorf("failed to delete storage account: %w", err)
+			return err
 		}
-		return nil
 	}
 
 	return nil
 }
 
-func (c *AzureIssuerClient) CreateOrUpdateResourceGroup(ctx context.Context, creationPolicy string) error {
-	exists, owned, err := c.isResourceGroupExists(ctx)
+func (c *AzureIssuerClient) CreateOrUpdateResourceGroup(ctx context.Context) (resourceGroup *armresources.ResourceGroup, err error) {
+	resourceGroup, owned, err := c.isResourceGroupExists(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	if exists && owned {
-		return nil
+	// If resource group exists and is owned by us, we're good
+	if resourceGroup != nil && owned {
+		return resourceGroup, nil
 	}
 
-	if exists && creationPolicy == "replace" {
-		_, err = c.resourceGroupClient.BeginDelete(ctx, c.getResourceGroupName(), nil)
-		if err != nil {
-			return err
-		}
-	}
-
+	// Resource group doesn't exist, create it
 	_, err = c.resourceGroupClient.CreateOrUpdate(ctx, c.getResourceGroupName(), armresources.ResourceGroup{
 		Location: to.Ptr(c.Issuer.Spec.Location),
 		Tags:     c.getResourceTags(),
 	}, nil)
 
-	return err
+	return resourceGroup, err
 }
 
-func (c *AzureIssuerClient) CreateStorageAccount(ctx context.Context, creationPolicy string) error {
-	exists, owned, err := c.isStorageAccountExists(ctx)
+func (c *AzureIssuerClient) CreateStorageAccount(ctx context.Context) (storageAccount *armstorage.Account, err error) {
+	storageAccount, owned, err := c.isStorageAccountExists(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	if exists && owned {
-		return nil
+	// If storage account exists and is owned by us, we're good
+	if storageAccount != nil && owned {
+		return storageAccount, nil
 	}
 
-	if exists && creationPolicy == "replace" {
-		_, err = c.storageClient.Delete(ctx, c.getResourceGroupName(), c.getStorageAccountName(), nil)
-		if err != nil {
-			return err
-		}
-	}
-
-	_, err = c.storageClient.BeginCreate(ctx, c.getResourceGroupName(), c.getStorageAccountName(), armstorage.AccountCreateParameters{
+	// Storage account doesn't exist, create it
+	poller, err := c.storageClient.BeginCreate(ctx, c.getResourceGroupName(), c.getStorageAccountName(), armstorage.AccountCreateParameters{
 		Location: to.Ptr(c.Issuer.Spec.Location),
 		Kind:     to.Ptr(armstorage.KindStorageV2),
 		SKU: &armstorage.SKU{
@@ -200,21 +134,24 @@ func (c *AzureIssuerClient) CreateStorageAccount(ctx context.Context, creationPo
 		},
 		Tags: c.getResourceTags(),
 	}, nil)
-
-	return err
-}
-
-func (c *AzureIssuerClient) CreateBlobContainer(ctx context.Context, createPolicy string) error {
-	exists, err := c.isBlobContainerExists(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	if exists && createPolicy == "replace" {
-		_, err = c.blobContainersClient.Delete(ctx, c.getResourceGroupName(), c.getStorageAccountName(), c.getBlobContainerName(), nil)
-		if err != nil {
-			return err
-		}
+	// Wait for the storage account to be fully provisioned before returning
+	// This ensures the account is in 'Succeeded' state before we try to create blob containers
+	_, err = poller.PollUntilDone(ctx, nil)
+	return storageAccount, err
+}
+
+func (c *AzureIssuerClient) CreateBlobContainer(ctx context.Context) (blobContainer *armstorage.BlobContainer, err error) {
+	blobContainer, err = c.isBlobContainerExists(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	if blobContainer != nil {
+		return blobContainer, nil
 	}
 
 	_, err = c.blobContainersClient.Create(ctx, c.getResourceGroupName(), c.getStorageAccountName(), c.getBlobContainerName(), armstorage.BlobContainer{
@@ -223,10 +160,10 @@ func (c *AzureIssuerClient) CreateBlobContainer(ctx context.Context, createPolic
 		},
 	}, nil)
 
-	return err
+	return blobContainer, err
 }
 
-func (c *AzureIssuerClient) UploadOIDCDocuments(ctx context.Context, k8sClient client.Client) error {
+func (c *AzureIssuerClient) UploadOIDCDocuments(ctx context.Context, k8sClient client.Client) (err error) {
 	discoveryJSON, err := GenerateDiscoveryJSON(c.GetIssuerURL())
 	if err != nil {
 		return fmt.Errorf("failed to generate discovery document: %w", err)
@@ -291,42 +228,57 @@ func (c *AzureIssuerClient) GetIssuerURL() string {
 	return fmt.Sprintf("https://%s.blob.core.windows.net/%s", c.getStorageAccountName(), c.getBlobContainerName())
 }
 
-func (c *AzureIssuerClient) isStorageAccountExists(ctx context.Context) (bool, bool, error) {
-	account, err := c.storageClient.GetProperties(ctx, c.getResourceGroupName(), c.getStorageAccountName(), nil)
+func (c *AzureIssuerClient) isStorageAccountExists(ctx context.Context) (*armstorage.Account, bool, error) {
+	result, err := c.storageClient.GetProperties(ctx, c.getResourceGroupName(), c.getStorageAccountName(), nil)
 	if err != nil {
-		return false, false, err
+		var respErr *azcore.ResponseError
+		if errors.As(err, &respErr) && respErr.StatusCode == 404 {
+			// Storage account doesn't exist, which is fine
+			return nil, false, nil
+		}
+		return nil, false, err
 	}
-	return true, c.matchesIssuerTags(account.Tags), nil
+	return &result.Account, c.matchesIssuerTags(result.Tags), nil
 }
 
-func (c *AzureIssuerClient) isBlobContainerExists(ctx context.Context) (bool, error) {
-	_, err := c.blobContainersClient.Get(ctx, c.getResourceGroupName(), c.getStorageAccountName(), c.getBlobContainerName(), nil)
+func (c *AzureIssuerClient) isBlobContainerExists(ctx context.Context) (*armstorage.BlobContainer, error) {
+	result, err := c.blobContainersClient.Get(ctx, c.getResourceGroupName(), c.getStorageAccountName(), c.getBlobContainerName(), nil)
 	if err != nil {
-		return false, err
+		var respErr *azcore.ResponseError
+		if errors.As(err, &respErr) && respErr.StatusCode == 404 {
+			// Blob container doesn't exist, which is fine
+			return nil, nil
+		}
+		return nil, err
 	}
 
-	return true, nil
+	return &result.BlobContainer, nil
 }
 
-func (c *AzureIssuerClient) isResourceGroupExists(ctx context.Context) (bool, bool, error) {
-	rg, err := c.resourceGroupClient.Get(ctx, c.getResourceGroupName(), nil)
+func (c *AzureIssuerClient) isResourceGroupExists(ctx context.Context) (*armresources.ResourceGroup, bool, error) {
+	result, err := c.resourceGroupClient.Get(ctx, c.getResourceGroupName(), nil)
 	if err != nil {
-		return false, false, err
+		var respErr *azcore.ResponseError
+		if errors.As(err, &respErr) && respErr.StatusCode == 404 {
+			// Resource group doesn't exist, which is fine
+			return nil, false, nil
+		}
+		return nil, false, err
 	}
 
-	return true, c.matchesIssuerTags(rg.Tags), nil
+	return &result.ResourceGroup, c.matchesIssuerTags(result.Tags), nil
 }
 
 func (c *AzureIssuerClient) getResourceGroupName() string {
-	return c.Issuer.Name
-}
-
-func (c *AzureIssuerClient) getStorageAccountName() string {
-	return c.Issuer.Name
+	return c.Issuer.Spec.ResourceGroup
 }
 
 func (c *AzureIssuerClient) getBlobContainerName() string {
-	return "oidc"
+	return c.Issuer.Spec.BlobContainerName
+}
+
+func (c *AzureIssuerClient) getStorageAccountName() string {
+	return c.Issuer.Spec.StorageAccountName
 }
 
 func (c *AzureIssuerClient) getResourceTags() map[string]*string {

@@ -29,26 +29,34 @@ type IssuerSpec struct {
 	// +kubebuilder:validation:Required
 	Credential AzureCredential `json:"credential"`
 
-	// ServiceAccountSigningKey is the secret containing the service account signing key
+	// ServiceAccountSigningSecret is the secret containing the service account signing key
 	// +kubebuilder:validation:Required
 	ServiceAccountSigningSecret SecretReference `json:"serviceAccountSigningSecret"`
 
-	// ResourceGroup is the Azure resource group where resources will be created
-	// +kubebuilder:validation:Required
+	// ResourceGroup is the Azure resource group where resources will be created.
+	// Defaults to "workload-identity-operator" if omitted.
+	// +kubebuilder:default:=workload-identity-operator
 	ResourceGroup string `json:"resourceGroup"`
 
-	// Location is the Azure location where resources will be created
-	// +kubebuilder:validation:Required
+	// StorageAccountName is the name of the Azure storage account where resources will be created.
+	// Defaults to "wiissuer" if omitted.
+	// +kubebuilder:default:=wiissuer
+	StorageAccountName string `json:"storageAccountName"`
+
+	// BlobContainerName is the name of the Azure blob container where resources will be created.
+	// Defaults to "oidc" if omitted.
+	// +kubebuilder:default:=oidc
+	BlobContainerName string `json:"blobContainerName"`
+
+	// Location is the Azure location where resources will be created.
+	// Defaults to "swedencentral" when not specified.
+	// +kubebuilder:default:=swedencentral
 	Location string `json:"location"`
 
-	// CreationPolicy specifies how to handle resource creation (override or replace)
-	// +kubebuilder:validation:Enum=reuse;replace
-	// +kubebuilder:default=reuse
-	CreationPolicy string `json:"creationPolicy,omitempty"`
-
-	// DeletionPolicy specifies how to handle resource deletion (remove or keep)
+	// DeletionPolicy specifies how to handle resource deletion (remove or keep).
+	// Defaults to "remove" (i.e. delete Azure resources) if left empty.
 	// +kubebuilder:validation:Enum=remove;keep
-	// +kubebuilder:default=remove
+	// +kubebuilder:default=keep
 	DeletionPolicy string `json:"deletionPolicy,omitempty"`
 }
 

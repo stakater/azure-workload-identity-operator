@@ -8,7 +8,7 @@ spec:
     secretCredential:
       secretName: {{ .credentialSecretName }}
 
-  serviceAccountSigningKey:
+  serviceAccountSigningSecret:
     secretName: {{ .serviceAccountSigningKeySecretName }}
     namespace: {{ .serviceAccountSigningKeyNamespace }}
 

@@ -28,7 +28,8 @@ import (
 )
 
 const (
-	defaultKindClusterName = "workload-identity-operator-e2e"
+	defaultKindClusterName   = "workload-identity-operator-e2e"
+	defaultOperatorImageName = "workload-identity-operator:e2e"
 )
 
 // Run executes the provided command within this context
@@ -205,4 +206,38 @@ func DeployTemplateFile(path string, data map[string]string) (string, error) {
 		return output, err
 	}
 	return outBuf.String(), nil
+}
+
+// InstallOperator installs the operator on the kind cluster
+// It builds the operator image, loads it into kind, installs CRDs, and deploys the operator
+// If image is provided, it will be used; otherwise builds a default image
+func InstallOperator() error {
+	// Build the operator image
+	if _, err := RunCmd("make", "docker-build", fmt.Sprintf("IMG=%s", defaultOperatorImageName)); err != nil {
+		return fmt.Errorf("failed to build operator image: %w", err)
+	}
+
+	// Load image into kind cluster
+	if err := LoadImageToKindClusterWithName(defaultOperatorImageName); err != nil {
+		return fmt.Errorf("failed to load operator image into kind: %w", err)
+	}
+
+	// Ensure kubectl context is set for make commands
+	context := fmt.Sprintf("kind-%s", getKindClusterName())
+	if _, err := RunCmd("kubectl", "config", "use-context", context); err != nil {
+		return fmt.Errorf("failed to set kubectl context: %w", err)
+	}
+
+	// Install CRDs
+	if _, err := RunCmd("make", "install"); err != nil {
+		return fmt.Errorf("failed to install CRDs: %w", err)
+	}
+
+	// Deploy operator with the built image
+	// The namespace (workload-identity-operator-system) is set in config/default/kustomization.yaml
+	if _, err := RunCmd("make", "deploy", fmt.Sprintf("IMG=%s", defaultOperatorImageName)); err != nil {
+		return fmt.Errorf("failed to deploy operator: %w", err)
+	}
+
+	return nil
 }

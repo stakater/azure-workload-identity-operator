@@ -22,6 +22,10 @@ const (
 
 var _ = Describe("Issuer E2E", Ordered, func() {
 	BeforeAll(func() {
+		By("installing operator")
+		err := utils.InstallOperator()
+		Expect(err).NotTo(HaveOccurred(), "failed to install operator")
+
 		By("reading environment variables")
 		envFile := ".env.e2e_issuer"
 		env, err := utils.ReadEnvFile(envFile)
@@ -70,16 +74,23 @@ var _ = Describe("Issuer E2E", Ordered, func() {
 			"publicKey":  b64Pub,
 		})
 		Expect(err).NotTo(HaveOccurred(), "failed to deploy sa signing secret")
+
+		By("creating issuer")
+		_, err = utils.DeployTemplateFile("test/resources/issuer.yaml", map[string]string{
+			"name":                               issuerName,
+			"namespace":                          issuerNamespace,
+			"credentialSecretName":               credentialSecretName,
+			"serviceAccountSigningKeySecretName": signingKeySecretName,
+			"serviceAccountSigningKeyNamespace":  issuerNamespace,
+			"resourceGroup":                      "my-resource-group",
+			"location":                           "my-location",
+			"creationPolicy":                     "reuse",
+			"deletionPolicy":                     "remove",
+		})
+		Expect(err).NotTo(HaveOccurred(), "failed to deploy issuer")
 	})
 
 	AfterAll(func() {
-		By("cleaning up Issuer")
-		_, _ = utils.RunCmd("kubectl", "delete", "issuer", issuerName, "-n", issuerNamespace, "--ignore-not-found=true")
-
-		By("cleaning up secrets")
-		_, _ = utils.RunCmd("kubectl", "delete", "secret", credentialSecretName, "-n", issuerNamespace, "--ignore-not-found=true")
-		_, _ = utils.RunCmd("kubectl", "delete", "secret", signingKeySecretName, "-n", issuerNamespace, "--ignore-not-found=true")
-
 		By("cleaning up namespace")
 		_, _ = utils.RunCmd("kubectl", "delete", "ns", issuerNamespace, "--ignore-not-found=true")
 	})
@@ -92,5 +103,13 @@ var _ = Describe("Issuer E2E", Ordered, func() {
 		By("verifying signing key secret exists")
 		_, err = utils.RunCmd("kubectl", "get", "secret", signingKeySecretName, "-n", issuerNamespace)
 		Expect(err).NotTo(HaveOccurred(), "Signing key secret '%s' not found in namespace '%s'", signingKeySecretName, issuerNamespace)
+
+		By("verifying issuer exists")
+		_, err = utils.RunCmd("kubectl", "get", "issuer", issuerName, "-n", issuerNamespace)
+		Expect(err).NotTo(HaveOccurred(), "Issuer '%s' not found in namespace '%s'", issuerName, issuerNamespace)
+
+		By("verifying issuer status")
+		_, err = utils.RunCmd("kubectl", "get", "issuer", issuerName, "-n", issuerNamespace, "-o", "jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'")
+		Expect(err).NotTo(HaveOccurred(), "Failed to get issuer status")
 	})
 })

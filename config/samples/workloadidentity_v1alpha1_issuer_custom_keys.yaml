@@ -16,7 +16,7 @@ spec:
         AZURE_SUBSCRIPTION_ID: "subscription"
 
   # Service account signing key secret (separate reference) with custom key mapping
-  serviceAccountSigningKey:
+  serviceAccountSigningSecret:
     secretName: issuer-config
     namespace: workload-identity-operator
     keyMappings:

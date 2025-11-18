@@ -72,7 +72,7 @@ func (r *IssuerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	r.log = logf.FromContext(ctx)
 	r.log.Info("Reconciling Issuer", "namespace", req.Namespace, "name", req.Name)
 
-	// Fetch the Issuer instance
+	r.issuer = &wi.Issuer{}
 	if err := r.Get(ctx, req.NamespacedName, r.issuer); err != nil {
 		if errors.IsNotFound(err) {
 			return ctrl.Result{}, nil
@@ -80,73 +80,93 @@ func (r *IssuerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, err
 	}
 
-	// Add finalizer if not present
-	if !controllerutil.ContainsFinalizer(r.issuer, issuerFinalizer) {
-		controllerutil.AddFinalizer(r.issuer, issuerFinalizer)
-		if err := r.Update(ctx, r.issuer); err != nil {
-			return r.HandleError(err, "FinalizerAddFailed", "Failed to add finalizer")
-		}
-		return ctrl.Result{Requeue: true}, nil
-	}
-
-	azureCredential, err := utils.NewAzureClientCredential(ctx, r.Client, r.issuer.Namespace, r.issuer.Spec.Credential)
-	if err != nil {
-		return r.HandleError(err, "ResourceCreationFailed", "Failed to create Azure client credential")
-	}
-
-	r.azureIssuerClient, err = utils.NewAzureIssuerClient(azureCredential)
-	if err != nil {
-		return r.HandleError(err, "ResourceCreationFailed", "Failed to create Azure issuer client")
-	}
-
-	// Handle deletion
+	// Handle deletion first, before creating Azure clients
 	if r.issuer.DeletionTimestamp != nil {
+		r.log.Info("Handling Issuer deletion")
 		return r.handleDeletion()
 	}
 
-	if err := r.azureIssuerClient.CreateOrUpdateResourceGroup(ctx, r.issuer.Spec.CreationPolicy); err != nil {
-		return r.HandleError(err, "ResourceCreationFailed", "Failed to create or update resource group")
+	r.log.Info("Creating Azure client credential")
+	azureCredential, err := utils.NewAzureClientCredential(ctx, r.Client, r.issuer.Namespace, r.issuer.Spec.Credential)
+	if err != nil {
+		return r.HandleError(err, "ResourceCreationFailed", "Failed to create Azure client credential", true)
 	}
 
-	if err := r.azureIssuerClient.CreateStorageAccount(ctx, r.issuer.Spec.CreationPolicy); err != nil {
-		return r.HandleError(err, "ResourceCreationFailed", "Failed to create storage account")
+	r.log.Info("Creating Azure issuer client")
+	r.azureIssuerClient, err = utils.NewAzureIssuerClient(azureCredential, r.issuer)
+	if err != nil {
+		return r.HandleError(err, "ResourceCreationFailed", "Failed to create Azure issuer client", true)
 	}
 
-	if err := r.azureIssuerClient.CreateBlobContainer(ctx, r.issuer.Spec.CreationPolicy); err != nil {
-		return r.HandleError(err, "ResourceCreationFailed", "Failed to create blob container")
+	r.log.Info("Adding finalizer")
+	if !controllerutil.ContainsFinalizer(r.issuer, issuerFinalizer) {
+		controllerutil.AddFinalizer(r.issuer, issuerFinalizer)
+		if err := r.Update(ctx, r.issuer); err != nil {
+			return r.HandleError(err, "FinalizerAddFailed", "Failed to add finalizer", true)
+		}
 	}
 
+	r.log.Info("Creating or updating resource group")
+	resourceGroup, err := r.azureIssuerClient.CreateOrUpdateResourceGroup(ctx)
+	if err != nil {
+		return r.HandleError(err, "ResourceGroupFailed", "Failed to create or update resource group", true)
+	}
+	r.updateResourceStatus("ResourceGroup", *resourceGroup.Name, *resourceGroup.Location, "")
+
+	r.log.Info("Creating or updating storage account")
+	storageAccount, err := r.azureIssuerClient.CreateStorageAccount(ctx)
+	if err != nil {
+		return r.HandleError(err, "StorageAccountFailed", "Failed to create storage account", true)
+	}
+	r.updateResourceStatus("StorageAccount", *storageAccount.Name, *resourceGroup.Name, *storageAccount.Location)
+
+	r.log.Info("Creating or updating blob container")
+	blobContainer, err := r.azureIssuerClient.CreateBlobContainer(ctx)
+	if err != nil {
+		return r.HandleError(err, "BlobContainerFailed", "Failed to create blob container", true)
+	}
+	r.updateResourceStatus("BlobContainer", *blobContainer.Name, *resourceGroup.Name, *storageAccount.Location)
+
+	r.log.Info("Uploading OIDC documents")
 	if err := r.azureIssuerClient.UploadOIDCDocuments(ctx, r.Client); err != nil {
-		return r.HandleError(err, "ResourceCreationFailed", "Failed to upload OIDC documents")
+		return r.HandleError(err, "OIDCUploadFailed", "Failed to upload OIDC documents", true)
 	}
+	r.issuer.Status.IssuerURL = r.azureIssuerClient.GetIssuerURL()
 
+	r.log.Info("Updating OpenShift authentication issuer")
 	err = utils.UpdateOpenShiftAuthenticationIssuer(ctx, r.Client, r.issuer.Status.IssuerURL)
 	if err != nil {
-		return r.HandleError(err, "ReconcileFailed", "Failed to update OpenShift authentication issuer")
+		return r.HandleError(err, "SAIssuerUpdateFailed", "Failed to update OpenShift authentication issuer", false)
 	}
 
+	r.log.Info("Reconcile success")
 	return r.HandleSuccess()
 }
 
 func (r *IssuerReconciler) HandleSuccess() (ctrl.Result, error) {
-	r.log.Info("Successfully reconciled Issuer", "issuerURL", r.issuer.Status.IssuerURL)
-	r.issuer.Status.IssuerURL = r.azureIssuerClient.GetIssuerURL()
-	r.issuer.Status.ObservedGeneration = r.issuer.Generation
-	createdResources, err := r.azureIssuerClient.GetAllCreatedResources(r.ctx)
-	if err != nil {
-		return r.HandleError(err, "ResourceQueryFailed", "Failed to query created resources")
-	}
-	r.issuer.Status.AzureResourcesCreated = createdResources
-	r.updateIssuerCondition(wi.IssuerConditionReady, metav1.ConditionTrue, "IssuerReady", "Issuer is ready")
+	r.log.Info("Handling success")
+	r.updateIssuerCondition(wi.IssuerConditionReady, metav1.ConditionTrue, "", "Issuer is ready")
 
-	return ctrl.Result{}, r.updateIssuerStatus()
+	err := r.Status().Update(r.ctx, r.issuer)
+	return ctrl.Result{Requeue: errors.IsConflict(err)}, nil
 }
 
-func (r *IssuerReconciler) HandleError(err error, reason string, message string) (ctrl.Result, error) {
-	r.log.Error(err, message)
+func (r *IssuerReconciler) HandleError(err error, reason string, message string, requeue bool) (ctrl.Result, error) {
+	r.log.Info("Handling error")
+
 	r.updateIssuerCondition(wi.IssuerConditionReady, metav1.ConditionFalse, reason, err.Error())
-	r.updateIssuerCondition(wi.IssuerConditionReady, metav1.ConditionFalse, "IssuerReady", "Issuer is not ready")
-	return ctrl.Result{}, r.updateIssuerStatus()
+
+	return ctrl.Result{Requeue: requeue}, r.Status().Update(r.ctx, r.issuer)
+}
+
+func (r *IssuerReconciler) updateResourceStatus(resourceType string, name string, resourceGroup string, location string) {
+	r.issuer.Status.AzureResourcesCreated = append(r.issuer.Status.AzureResourcesCreated, wi.AzureIssuerResource{
+		Type:          resourceType,
+		Name:          name,
+		ResourceGroup: resourceGroup,
+		Location:      location,
+	})
+	r.issuer.Status.ObservedGeneration = r.issuer.Generation
 }
 
 // handleDeletion handles the deletion of an Issuer resource
@@ -160,22 +180,26 @@ func (r *IssuerReconciler) handleDeletion() (ctrl.Result, error) {
 	}
 
 	// Check deletion policy
-	if r.issuer.Spec.DeletionPolicy == "keep" {
-		r.log.Info("Deletion policy is 'keep', skipping Azure resource cleanup")
-		// Remove finalizer without cleaning up Azure resources
-		controllerutil.RemoveFinalizer(r.issuer, issuerFinalizer)
-		if err := r.Update(r.ctx, r.issuer); err != nil {
-			r.log.Error(err, "Failed to remove finalizer")
-			return ctrl.Result{}, err
+	if r.issuer.Spec.DeletionPolicy == "remove" {
+		// Create Azure clients only if we need to delete resources
+		azureCredential, err := utils.NewAzureClientCredential(r.ctx, r.Client, r.issuer.Namespace, r.issuer.Spec.Credential)
+		if err != nil {
+			r.log.Error(err, "Failed to create Azure client credential during deletion, will skip resource cleanup")
+			// Continue with finalizer removal even if credentials fail
+		} else {
+			r.azureIssuerClient, err = utils.NewAzureIssuerClient(azureCredential, r.issuer)
+			if err != nil {
+				r.log.Error(err, "Failed to create Azure issuer client during deletion, will skip resource cleanup")
+				// Continue with finalizer removal even if client creation fails
+			} else {
+				// Clean up all Azure resources created by the operator for this issuer
+				r.log.Info("Cleaning up all Azure resources created by the operator for this issuer")
+				if err := r.azureIssuerClient.Delete(r.ctx); err != nil {
+					r.log.Error(err, "Failed to delete Azure issuer resources")
+					// Continue with finalizer removal even if deletion fails
+				}
+			}
 		}
-		return ctrl.Result{}, nil
-	}
-
-	// Clean up all Azure resources created by the operator for this issuer
-	r.log.Info("Cleaning up all Azure resources created by the operator for this issuer")
-	if err := r.azureIssuerClient.Delete(r.ctx); err != nil {
-		r.log.Error(err, "Failed to delete Azure issuer")
-		return ctrl.Result{}, err
 	}
 
 	// Remove finalizer to allow deletion to proceed
@@ -228,19 +252,6 @@ func (r *IssuerReconciler) updateIssuerCondition(conditionType wi.IssuerConditio
 		// Add new condition
 		r.issuer.Status.Conditions = append(r.issuer.Status.Conditions, newCondition)
 	}
-}
-
-// updateIssuerStatus updates the issuer status with proper conflict handling
-func (r *IssuerReconciler) updateIssuerStatus() error {
-	if err := r.Status().Update(r.ctx, r.issuer); err != nil {
-		if errors.IsConflict(err) {
-			r.log.Info("Conflict updating status, will requeue")
-			return err // Return the conflict error to trigger requeue
-		}
-		r.log.Error(err, "Failed to update Issuer status")
-		return err
-	}
-	return nil
 }
 
 // findIssuersForSecret finds all Issuers that reference a specific secret
@@ -327,8 +338,15 @@ func (r *IssuerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 				if !ok {
 					return false
 				}
-				// Only reconcile if spec changed (deep compare for non-comparable fields)
-				return !equality.Semantic.DeepEqual(oldIssuer.Spec, newIssuer.Spec)
+				// Reconcile if spec changed
+				if !equality.Semantic.DeepEqual(oldIssuer.Spec, newIssuer.Spec) {
+					return true
+				}
+				// Reconcile if deletion timestamp was added (deletion triggered)
+				if oldIssuer.DeletionTimestamp == nil && newIssuer.DeletionTimestamp != nil {
+					return true
+				}
+				return false
 			},
 			DeleteFunc: func(e event.DeleteEvent) bool {
 				return true // Always reconcile on deletion

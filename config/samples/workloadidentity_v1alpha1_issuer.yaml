@@ -7,23 +7,21 @@ spec:
   # Credential: single secret must contain Azure creds and signing key
   credential:
     secretCredential:
-      secretName: issuer-config
+      secretName: azure-credential
       # Optional key mappings if your secret uses custom keys
       # keyMappings:
       #   AZURE_TENANT_ID: "tenantid"
       #   AZURE_CLIENT_ID: "clientid"
       #   AZURE_CLIENT_SECRET: "clientsecret"
-      #   SERVICE_ACCOUNT_SIGNING_KEY: "service-account.key"
 
   # Service account signing key secret (separate reference)
-  serviceAccountSigningKey:
-    secretName: issuer-config
+  serviceAccountSigningSecret:
+    secretName: sa-signing-key
     namespace: workload-identity-operator
 
   # Azure placement
-  resourceGroup: "workload-identity-operator"
-  location: "swedencentral"
+  # resourceGroup: "workload-identity-operator"
+  # location: "swedencentral"
 
   # Policies
-  creationPolicy: "reuse"     # "reuse" keeps and updates existing resources, "replace" deletes and recreates
   deletionPolicy: "remove"    # "remove" deletes Azure resources on Issuer deletion, "keep" retains them
