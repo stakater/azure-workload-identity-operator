@@ -56,7 +56,11 @@ spec:
                   Defaults to "oidc" if omitted.
                 type: string
               credential:
-                description: Credential defines how to authenticate with Azure
+                description: |-
+                  Credential defines how to authenticate with Azure.
+                  When using secret-based auth, the operator expects the standard keys
+                  "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID", "AZURE_CLIENT_ID" and
+                  "AZURE_CLIENT_SECRET" unless keyMappings remap them.
                 properties:
                   secretCredential:
                     description: SecretCredential uses a secret containing Azure credentials
@@ -109,8 +113,9 @@ spec:
                   Defaults to "workload-identity-operator" if omitted.
                 type: string
               serviceAccountSigningSecret:
-                description: ServiceAccountSigningSecret is the secret containing
-                  the service account signing key
+                description: |-
+                  ServiceAccountSigningSecret is the secret containing the service account signing key.
+                  By default the operator reads the key named "SERVICE_ACCOUNT_SIGNING_KEY" unless overridden via keyMappings.
                 properties:
                   keyMappings:
                     additionalProperties:
@@ -153,6 +158,9 @@ spec:
                   by this issuer
                 items:
                   properties:
+                    id:
+                      description: ID of the Azure resource
+                      type: string
                     location:
                       description: Location of the resource (for resources that have
                         location)

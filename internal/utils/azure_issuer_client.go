@@ -100,12 +100,15 @@ func (c *AzureIssuerClient) CreateOrUpdateResourceGroup(ctx context.Context) (re
 	}
 
 	// Resource group doesn't exist, create it
-	_, err = c.resourceGroupClient.CreateOrUpdate(ctx, c.getResourceGroupName(), armresources.ResourceGroup{
+	result, err := c.resourceGroupClient.CreateOrUpdate(ctx, c.getResourceGroupName(), armresources.ResourceGroup{
 		Location: to.Ptr(c.Issuer.Spec.Location),
 		Tags:     c.getResourceTags(),
 	}, nil)
+	if err != nil {
+		return nil, err
+	}
 
-	return resourceGroup, err
+	return &result.ResourceGroup, nil
 }
 
 func (c *AzureIssuerClient) CreateStorageAccount(ctx context.Context) (storageAccount *armstorage.Account, err error) {
@@ -140,8 +143,12 @@ func (c *AzureIssuerClient) CreateStorageAccount(ctx context.Context) (storageAc
 
 	// Wait for the storage account to be fully provisioned before returning
 	// This ensures the account is in 'Succeeded' state before we try to create blob containers
-	_, err = poller.PollUntilDone(ctx, nil)
-	return storageAccount, err
+	result, err := poller.PollUntilDone(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return &result.Account, nil
 }
 
 func (c *AzureIssuerClient) CreateBlobContainer(ctx context.Context) (blobContainer *armstorage.BlobContainer, err error) {
@@ -154,13 +161,16 @@ func (c *AzureIssuerClient) CreateBlobContainer(ctx context.Context) (blobContai
 		return blobContainer, nil
 	}
 
-	_, err = c.blobContainersClient.Create(ctx, c.getResourceGroupName(), c.getStorageAccountName(), c.getBlobContainerName(), armstorage.BlobContainer{
+	result, err := c.blobContainersClient.Create(ctx, c.getResourceGroupName(), c.getStorageAccountName(), c.getBlobContainerName(), armstorage.BlobContainer{
 		ContainerProperties: &armstorage.ContainerProperties{
 			PublicAccess: to.Ptr(armstorage.PublicAccessBlob),
 		},
 	}, nil)
+	if err != nil {
+		return nil, err
+	}
 
-	return blobContainer, err
+	return &result.BlobContainer, nil
 }
 
 func (c *AzureIssuerClient) UploadOIDCDocuments(ctx context.Context, k8sClient client.Client) (err error) {

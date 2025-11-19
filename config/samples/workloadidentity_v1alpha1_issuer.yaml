@@ -4,7 +4,7 @@ metadata:
   name: example-issuer
   namespace: workload-identity-operator
 spec:
-  # Credential: single secret must contain Azure creds and signing key
+  # Credential: secret containing Azure credentials
   credential:
     secretCredential:
       secretName: azure-credential
@@ -19,9 +19,11 @@ spec:
     secretName: sa-signing-key
     namespace: workload-identity-operator
 
-  # Azure placement
-  # resourceGroup: "workload-identity-operator"
-  # location: "swedencentral"
+  # Azure placement (defaults apply if omitted)
+  resourceGroup: "workload-identity-operator"
+  storageAccountName: "wiissuer"
+  blobContainerName: "oidc"
+  location: "swedencentral"
 
   # Policies
   deletionPolicy: "remove"    # "remove" deletes Azure resources on Issuer deletion, "keep" retains them

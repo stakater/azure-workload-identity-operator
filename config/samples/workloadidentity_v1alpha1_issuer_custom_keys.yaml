@@ -22,11 +22,12 @@ spec:
     keyMappings:
       SERVICE_ACCOUNT_SIGNING_KEY: "sakey"
 
-  # Azure placement
+  # Azure placement (all fields required by the CRD)
   resourceGroup: "workload-identity-operator"
+  storageAccountName: "wiissuer"
+  blobContainerName: "oidc"
   location: "swedencentral"
 
   # Policies
-  creationPolicy: "reuse"     # "reuse" keeps and updates existing resources, "replace" deletes and recreates
   deletionPolicy: "remove"    # "remove" deletes Azure resources on Issuer deletion, "keep" retains them
 

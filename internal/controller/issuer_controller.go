@@ -111,21 +111,39 @@ func (r *IssuerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err != nil {
 		return r.HandleError(err, "ResourceGroupFailed", "Failed to create or update resource group", true)
 	}
-	r.updateResourceStatus("ResourceGroup", *resourceGroup.Name, *resourceGroup.Location, "")
+	r.updateResourceStatus(&wi.AzureIssuerResource{
+		ID:            *resourceGroup.ID,
+		Type:          "ResourceGroup",
+		Name:          *resourceGroup.Name,
+		ResourceGroup: *resourceGroup.Name,
+		Location:      *resourceGroup.Location,
+	})
 
 	r.log.Info("Creating or updating storage account")
 	storageAccount, err := r.azureIssuerClient.CreateStorageAccount(ctx)
 	if err != nil {
 		return r.HandleError(err, "StorageAccountFailed", "Failed to create storage account", true)
 	}
-	r.updateResourceStatus("StorageAccount", *storageAccount.Name, *resourceGroup.Name, *storageAccount.Location)
+	r.updateResourceStatus(&wi.AzureIssuerResource{
+		ID:            *storageAccount.ID,
+		Type:          "StorageAccount",
+		Name:          *storageAccount.Name,
+		ResourceGroup: *resourceGroup.Name,
+		Location:      *storageAccount.Location,
+	})
 
 	r.log.Info("Creating or updating blob container")
 	blobContainer, err := r.azureIssuerClient.CreateBlobContainer(ctx)
 	if err != nil {
 		return r.HandleError(err, "BlobContainerFailed", "Failed to create blob container", true)
 	}
-	r.updateResourceStatus("BlobContainer", *blobContainer.Name, *resourceGroup.Name, *storageAccount.Location)
+	r.updateResourceStatus(&wi.AzureIssuerResource{
+		ID:            *blobContainer.ID,
+		Type:          "BlobContainer",
+		Name:          *blobContainer.Name,
+		ResourceGroup: *resourceGroup.Name,
+		Location:      *storageAccount.Location,
+	})
 
 	r.log.Info("Uploading OIDC documents")
 	if err := r.azureIssuerClient.UploadOIDCDocuments(ctx, r.Client); err != nil {
@@ -159,14 +177,19 @@ func (r *IssuerReconciler) HandleError(err error, reason string, message string,
 	return ctrl.Result{Requeue: requeue}, r.Status().Update(r.ctx, r.issuer)
 }
 
-func (r *IssuerReconciler) updateResourceStatus(resourceType string, name string, resourceGroup string, location string) {
-	r.issuer.Status.AzureResourcesCreated = append(r.issuer.Status.AzureResourcesCreated, wi.AzureIssuerResource{
-		Type:          resourceType,
-		Name:          name,
-		ResourceGroup: resourceGroup,
-		Location:      location,
-	})
-	r.issuer.Status.ObservedGeneration = r.issuer.Generation
+func (r *IssuerReconciler) updateResourceStatus(resource *wi.AzureIssuerResource) {
+	if resource == nil {
+		return
+	}
+
+	for i, existing := range r.issuer.Status.AzureResourcesCreated {
+		if existing.ID != "" && existing.ID == resource.ID {
+			r.issuer.Status.AzureResourcesCreated[i] = *resource
+			return
+		}
+	}
+
+	r.issuer.Status.AzureResourcesCreated = append(r.issuer.Status.AzureResourcesCreated, *resource)
 }
 
 // handleDeletion handles the deletion of an Issuer resource

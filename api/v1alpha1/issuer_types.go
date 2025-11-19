@@ -25,11 +25,15 @@ import (
 
 // IssuerSpec defines the desired state of Issuer.
 type IssuerSpec struct {
-	// Credential defines how to authenticate with Azure
+	// Credential defines how to authenticate with Azure.
+	// When using secret-based auth, the operator expects the standard keys
+	// "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID", "AZURE_CLIENT_ID" and
+	// "AZURE_CLIENT_SECRET" unless keyMappings remap them.
 	// +kubebuilder:validation:Required
 	Credential AzureCredential `json:"credential"`
 
-	// ServiceAccountSigningSecret is the secret containing the service account signing key
+	// ServiceAccountSigningSecret is the secret containing the service account signing key.
+	// By default the operator reads the key named "SERVICE_ACCOUNT_SIGNING_KEY" unless overridden via keyMappings.
 	// +kubebuilder:validation:Required
 	ServiceAccountSigningSecret SecretReference `json:"serviceAccountSigningSecret"`
 
@@ -118,6 +122,10 @@ type IssuerCondition struct {
 }
 
 type AzureIssuerResource struct {
+	// ID of the Azure resource
+	// +optional
+	ID string `json:"id,omitempty"`
+
 	// Type of the Azure resource (e.g., "ResourceGroup", "StorageAccount", "BlobContainer")
 	// +kubebuilder:validation:Required
 	Type string `json:"type"`
