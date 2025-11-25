@@ -114,6 +114,11 @@ spec:
                 required:
                 - name
                 type: object
+              location:
+                default: swedencentral
+                description: Location is the Azure location where the workload identity
+                  will be created. Defaults to "swedencentral" if omitted.
+                type: string
               permissions:
                 description: Permissions defines the Azure roles and permissions to
                   assign to the workload identity
@@ -125,6 +130,9 @@ spec:
                       description: |-
                         Description is an optional description for the role assignment
                         Supports Go templating with data from secrets/configmaps
+                      type: string
+                    name:
+                      description: Name is the name of the role assignment
                       type: string
                     roleDefinitionId:
                       description: |-
@@ -147,14 +155,12 @@ spec:
                             description: TemplateDataSource defines a single data
                               source for templating
                             properties:
-                              keyMappings:
-                                additionalProperties:
+                              keys:
+                                description: Keys is a list of keys to use as template
+                                  data sources
+                                items:
                                   type: string
-                                description: |-
-                                  KeyMappings allows custom key names in the data source
-                                  Maps from template variable names to actual keys in the secret/configmap
-                                  If not specified, uses the key names as template variables
-                                type: object
+                                type: array
                               name:
                                 description: Name is the name of the secret or configmap
                                 type: string
@@ -169,14 +175,12 @@ spec:
                             description: TemplateDataSource defines a single data
                               source for templating
                             properties:
-                              keyMappings:
-                                additionalProperties:
+                              keys:
+                                description: Keys is a list of keys to use as template
+                                  data sources
+                                items:
                                   type: string
-                                description: |-
-                                  KeyMappings allows custom key names in the data source
-                                  Maps from template variable names to actual keys in the secret/configmap
-                                  If not specified, uses the key names as template variables
-                                type: object
+                                type: array
                               name:
                                 description: Name is the name of the secret or configmap
                                 type: string
@@ -186,10 +190,17 @@ spec:
                           type: array
                       type: object
                   required:
+                  - name
                   - roleDefinitionId
                   - scope
                   type: object
                 type: array
+              resourceGroup:
+                default: workload-identity-operator
+                description: ResourceGroup is the Azure resource group where the workload
+                  identity will be created. Defaults to "workload-identity-operator"
+                  if omitted.
+                type: string
               serviceAccountName:
                 description: ServiceAccountName is the name of the service account
                   to create in the target namespace
@@ -201,6 +212,8 @@ spec:
             required:
             - credential
             - issuerRef
+            - location
+            - resourceGroup
             - serviceAccountName
             - targetNamespace
             type: object
@@ -212,43 +225,75 @@ spec:
                   by this workload identity
                 items:
                   properties:
+                    id:
+                      description: ID of the Azure resource
+                      type: string
                     name:
                       description: Name of the Azure resource
                       type: string
-                    resourceGroup:
-                      description: ResourceGroup where the resource is located
+                    type:
+                      description: Type of the Azure resource
                       type: string
                   required:
+                  - id
                   - name
-                  - resourceGroup
+                  - type
                   type: object
                 type: array
               conditions:
                 description: Conditions represent the latest available observations
                   of the workload identity's state
                 items:
-                  description: WorkloadIdentityCondition describes the state of the
-                    workload identity at a certain point
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
                   properties:
                     lastTransitionTime:
-                      description: Last time the condition transitioned from one status
-                        to another
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
                       format: date-time
                       type: string
                     message:
-                      description: A human readable message indicating details about
-                        the transition
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
                       type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
                     reason:
-                      description: The reason for the condition's last transition
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
                       type: string
                     status:
-                      description: Status of the condition, one of True, False, Unknown
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
                       type: string
                     type:
-                      description: Type of workload identity condition
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
                       type: string
                   required:
+                  - lastTransitionTime
+                  - message
+                  - reason
                   - status
                   - type
                   type: object

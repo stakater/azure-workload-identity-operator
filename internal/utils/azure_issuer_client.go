@@ -10,6 +10,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armresources"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blob"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	wi "github.com/stakater/workload-identity-operator/api/v1alpha1"
@@ -193,7 +194,7 @@ func (c *AzureIssuerClient) UploadOIDCDocuments(ctx context.Context, k8sClient c
 		return fmt.Errorf("failed to generate JWKS document: %w", err)
 	}
 
-	err = c.uploadFileToBlob(ctx, ".well-known/jwks.json", []byte(jwksJSON))
+	err = c.uploadFileToBlob(ctx, "openid/v1/jwks", []byte(jwksJSON))
 	if err != nil {
 		return fmt.Errorf("failed to upload JWKS document: %w", err)
 	}
@@ -225,8 +226,14 @@ func (c *AzureIssuerClient) uploadFileToBlob(ctx context.Context, filePath strin
 		return fmt.Errorf("failed to create blob client: %w", err)
 	}
 
-	// Upload the content
-	_, err = client.UploadBuffer(ctx, c.getBlobContainerName(), filePath, content, nil)
+	// Set content type to application/json for OIDC documents per Azure documentation
+	contentType := "application/json"
+	opts := &azblob.UploadBufferOptions{
+		HTTPHeaders: &blob.HTTPHeaders{
+			BlobContentType: &contentType,
+		},
+	}
+	_, err = client.UploadBuffer(ctx, c.getBlobContainerName(), filePath, content, opts)
 	if err != nil {
 		return fmt.Errorf("failed to upload content to blob %s: %w", filePath, err)
 	}

@@ -41,6 +41,16 @@ type WorkloadidentitySpec struct {
 	// +optional
 	Permissions []WorkloadIdentityPermission `json:"permissions,omitempty"`
 
+	// ResourceGroup is the Azure resource group where the workload identity will be created. Defaults to "workload-identity-operator" if omitted.
+	// +kubebuilder:validation:optional
+	// +kubebuilder:default:=workload-identity-operator
+	ResourceGroup string `json:"resourceGroup"`
+
+	// Location is the Azure location where the workload identity will be created. Defaults to "swedencentral" if omitted.
+	// +kubebuilder:validation:optional
+	// +kubebuilder:default:=swedencentral
+	Location string `json:"location"`
+
 	// CreationPolicy specifies how to handle Azure resource creation
 	// +kubebuilder:validation:Enum=create;update;migrate
 	// +kubebuilder:default=create
@@ -88,6 +98,15 @@ type SecretCredential struct {
 
 // WorkloadIdentityPermission defines Azure roles and permissions
 type WorkloadIdentityPermission struct {
+	// Name is the name of the role assignment
+	// +kubebuilder:validation:optional
+	Name string `json:"name"`
+
+	// Description is an optional description for the role assignment
+	// Supports Go templating with data from secrets/configmaps
+	// +optional
+	Description string `json:"description,omitempty"`
+
 	// RoleDefinitionId is the Azure role definition ID to assign
 	// Supports Go templating with data from secrets/configmaps
 	// +kubebuilder:validation:Required
@@ -97,11 +116,6 @@ type WorkloadIdentityPermission struct {
 	// Supports Go templating with data from secrets/configmaps
 	// +kubebuilder:validation:Required
 	Scope string `json:"scope"`
-
-	// Description is an optional description for the role assignment
-	// Supports Go templating with data from secrets/configmaps
-	// +optional
-	Description string `json:"description,omitempty"`
 
 	// TemplateDataSources defines data sources for Go templating
 	// +optional
@@ -125,11 +139,9 @@ type TemplateDataSource struct {
 	// +kubebuilder:validation:Required
 	Name string `json:"name"`
 
-	// KeyMappings allows custom key names in the data source
-	// Maps from template variable names to actual keys in the secret/configmap
-	// If not specified, uses the key names as template variables
+	// Keys is a list of keys to use as template data sources
 	// +optional
-	KeyMappings map[string]string `json:"keyMappings,omitempty"`
+	Keys []string `json:"keys,omitempty"`
 }
 
 // IssuerReference references an Issuer resource
@@ -157,7 +169,7 @@ type WorkloadidentityStatus struct {
 	// +optional
 	// +patchMergeKey=type
 	// +patchStrategy=merge
-	Conditions []WorkloadIdentityCondition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
+	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
 
 	// ObservedGeneration reflects the generation of the most recently observed WorkloadIdentity
 	// +optional
@@ -169,35 +181,17 @@ type WorkloadidentityStatus struct {
 }
 
 type AzureWorkloadIdentityResource struct {
+	// ID of the Azure resource
+	// +kubebuilder:validation:Required
+	ID string `json:"id"`
 
 	// Name of the Azure resource
 	// +kubebuilder:validation:Required
 	Name string `json:"name"`
 
-	// ResourceGroup where the resource is located
+	// Type of the Azure resource
 	// +kubebuilder:validation:Required
-	ResourceGroup string `json:"resourceGroup"`
-}
-
-// WorkloadIdentityCondition describes the state of the workload identity at a certain point
-type WorkloadIdentityCondition struct {
-	// Type of workload identity condition
-	Type WorkloadIdentityConditionType `json:"type"`
-
-	// Status of the condition, one of True, False, Unknown
-	Status metav1.ConditionStatus `json:"status"`
-
-	// Last time the condition transitioned from one status to another
-	// +optional
-	LastTransitionTime metav1.Time `json:"lastTransitionTime,omitempty"`
-
-	// The reason for the condition's last transition
-	// +optional
-	Reason string `json:"reason,omitempty"`
-
-	// A human readable message indicating details about the transition
-	// +optional
-	Message string `json:"message,omitempty"`
+	Type string `json:"type"`
 }
 
 // WorkloadIdentityConditionType represents the condition type

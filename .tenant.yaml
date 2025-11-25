@@ -1,0 +1,15 @@
+apiVersion: tenantoperator.stakater.com/v1beta3
+kind: Tenant
+metadata:
+  name: quangs-test
+spec:
+  accessControl:
+    owners:
+      users:
+        - quang-vu@stakater.com
+  namespaces:
+    onDeletePurgeNamespaces: true
+    withoutTenantPrefix:
+      - workload-identity-operator
+      - workload-identity-operator-system
+  quota: saap-quota-small

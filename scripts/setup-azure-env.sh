@@ -16,10 +16,24 @@ AZ_TENANT_ID=$(az account show --query tenantId -o tsv)
 # Generate unique service principal name with timestamp
 SP_NAME="workload-identity-operator-e2e-$(date +%s)"
 echo "Creating service principal: $SP_NAME"
-SP_OUTPUT=$(az ad sp create-for-rbac --name "$SP_NAME" --role Contributor \
-  --scopes /subscriptions/$AZ_SUBSCRIPTION_ID --output json)
+# Create service principal without role first (create-for-rbac doesn't support User Access Administrator)
+SP_OUTPUT=$(az ad sp create-for-rbac --name "$SP_NAME" --skip-assignment --output json)
 AZ_CLIENT_ID=$(echo $SP_OUTPUT | jq -r '.appId')
 AZ_CLIENT_SECRET=$(echo $SP_OUTPUT | jq -r '.password')
+
+# Grant Contributor role to allow creating Azure resources (User Assigned Managed Identities, etc.)
+echo "Granting Contributor role to service principal..."
+az role assignment create --assignee "$AZ_CLIENT_ID" --role "Contributor" \
+  --scope /subscriptions/$AZ_SUBSCRIPTION_ID --output none 2>&1 || {
+  echo "Warning: Failed to assign Contributor role. The service principal needs this role to create Azure resources."
+}
+
+# Grant User Access Administrator role to allow assigning roles to other workload identities
+echo "Granting User Access Administrator role to service principal..."
+az role assignment create --assignee "$AZ_CLIENT_ID" --role "User Access Administrator" \
+  --scope /subscriptions/$AZ_SUBSCRIPTION_ID --output none 2>&1 || {
+  echo "Warning: Failed to assign User Access Administrator role. The service principal may need this role to assign permissions to workload identities."
+}
 
 # Write environment file
 cat > "$ENV_FILE" << EOF

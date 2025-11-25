@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -156,8 +157,16 @@ func generateJWKSFromRSAKey(publicKey *rsa.PublicKey) (*JWKS, error) {
 	nEncoded := base64.RawURLEncoding.EncodeToString(nBytes)
 	eEncoded := base64.RawURLEncoding.EncodeToString(eBytes)
 
-	// Generate a key ID (kid) - using a simple hash of the modulus
-	kid := fmt.Sprintf("%x", publicKey.N.Bytes()[:8]) // First 8 bytes as hex
+	// Generate a key ID (kid) - Kubernetes uses base64url-encoded SHA-256 hash of the public key's DER encoding
+	// Marshal the public key to DER format
+	publicKeyDER, err := x509.MarshalPKIXPublicKey(publicKey)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal public key to DER: %w", err)
+	}
+	// Compute SHA-256 hash
+	hash := sha256.Sum256(publicKeyDER)
+	// Base64url encode the full hash (Kubernetes uses the full 32-byte hash)
+	kid := base64.RawURLEncoding.EncodeToString(hash[:])
 
 	jwk := JWK{
 		Kty: "RSA",
@@ -180,11 +189,9 @@ func GenerateDiscoveryJSON(issuerURL string) (string, error) {
 	if issuerURL == "" {
 		return "", fmt.Errorf("issuerURL is required")
 	}
-	// Ensure trailing slash on issuer
-	if !strings.HasSuffix(issuerURL, "/") {
-		issuerURL = issuerURL + "/"
-	}
-	jwksURI := issuerURL + "openid/v1/jwks"
+	// Remove trailing slash per OIDC best practice (RFC 8414)
+	issuerURL = strings.TrimSuffix(issuerURL, "/")
+	jwksURI := issuerURL + "/openid/v1/jwks"
 	discovery := "{\n" +
 		"  \"issuer\": \"" + issuerURL + "\",\n" +
 		"  \"jwks_uri\": \"" + jwksURI + "\",\n" +
@@ -216,10 +223,14 @@ func GenerateIssuerPublicKey(ctx context.Context, k8sClient client.Client, issue
 		return "", fmt.Errorf("failed to get secret %s in namespace %s: %w", issuer.Spec.ServiceAccountSigningSecret.SecretName, issuer.Spec.ServiceAccountSigningSecret.Namespace, err)
 	}
 
-	privateKeyPEM := string(serets.Data[ServiceAccountSigningKey])
+	signingKeyKey := getKeyFromMappings(issuer.Spec.ServiceAccountSigningSecret.KeyMappings, ServiceAccountSigningKey)
+	privateKeyPEM, exists := serets.Data[signingKeyKey]
+	if !exists {
+		return "", fmt.Errorf("signing key %s not found in secret %s", signingKeyKey, issuer.Spec.ServiceAccountSigningSecret.SecretName)
+	}
 
 	// Extract public key from private key
-	publicKeyPEM, err := ExtractPublicKeyFromPrivateKey(ctx, privateKeyPEM)
+	publicKeyPEM, err := ExtractPublicKeyFromPrivateKey(ctx, string(privateKeyPEM))
 	if err != nil {
 		return "", fmt.Errorf("failed to extract public key from private key: %w", err)
 	}

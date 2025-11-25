@@ -71,12 +71,25 @@ func getSAToken(ctx context.Context, k8sClient client.Client, namespace string, 
 		return nil, fmt.Errorf("service account %s missing azure.workload.identity/client-id annotation", saCred.ServiceAccountName)
 	}
 
+	azureTenantID := serviceAccount.Annotations["azure.workload.identity/tenant-id"]
+	if azureTenantID == "" {
+		return nil, fmt.Errorf("service account %s missing azure.workload.identity/tenant-id annotation", saCred.ServiceAccountName)
+	}
+
+	azureSubscriptionID := serviceAccount.Annotations["azure.workload.identity/subscription-id"]
+	if azureSubscriptionID == "" {
+		return nil, fmt.Errorf("service account %s missing azure.workload.identity/subscription-id annotation", saCred.ServiceAccountName)
+	}
+
 	cred, err := azidentity.NewClientAssertionCredential(
-		serviceAccount.Annotations["azure.workload.identity/tenant-id"],
+		azureTenantID,
 		azureClientID,
 		func(ctx context.Context) (string, error) {
 			expirationSeconds := TokenExpirationSeconds
 
+			// Azure AD requires the token to have "api://AzureADTokenExchange" in the audience
+			// Kubernetes will automatically add the issuer URL to the audience, but we must
+			// explicitly request api://AzureADTokenExchange to ensure it's included
 			tokenRequest := &authv1.TokenRequest{
 				Spec: authv1.TokenRequestSpec{
 					Audiences:         []string{"api://AzureADTokenExchange"},
@@ -95,7 +108,6 @@ func getSAToken(ctx context.Context, k8sClient client.Client, namespace string, 
 			if err := k8sClient.SubResource("token").Create(ctx, sa, tokenRequest); err != nil {
 				return "", fmt.Errorf("failed to create token for SA %s/%s: %w", saKey.Namespace, saKey.Name, err)
 			}
-
 			return tokenRequest.Status.Token, nil
 		},
 		nil,
@@ -106,9 +118,10 @@ func getSAToken(ctx context.Context, k8sClient client.Client, namespace string, 
 	}
 
 	return &AzureTokenConfig{
-		TenantID: serviceAccount.Annotations["azure.workload.identity/tenant-id"],
-		ClientID: azureClientID,
-		Token:    cred,
+		TenantID:       azureTenantID,
+		SubscriptionID: azureSubscriptionID,
+		ClientID:       azureClientID,
+		Token:          cred,
 	}, nil
 }
 

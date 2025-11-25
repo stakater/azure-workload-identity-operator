@@ -18,46 +18,587 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
+	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	workloadidentityv1alpha1 "github.com/stakater/workload-identity-operator/api/v1alpha1"
+	wi "github.com/stakater/workload-identity-operator/api/v1alpha1"
+	"github.com/stakater/workload-identity-operator/internal/utils"
+)
+
+const (
+	workloadidentityFinalizer = "workloadidentity.stakater.com/workloadidentity-finalizer"
 )
 
 // WorkloadidentityReconciler reconciles a Workloadidentity object
 type WorkloadidentityReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
+	Scheme           *runtime.Scheme
+	log              logr.Logger
+	ctx              context.Context
+	workloadidentity *wi.Workloadidentity
+	azureWiClient    *utils.AzureWorkloadIdentityClient
 }
 
 // +kubebuilder:rbac:groups=workloadidentity.stakater.com,resources=workloadidentities,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=workloadidentity.stakater.com,resources=workloadidentities/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=workloadidentity.stakater.com,resources=workloadidentities/finalizers,verbs=update
+// +kubebuilder:rbac:groups=workloadidentity.stakater.com,resources=issuers,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch
 
-// Reconcile is part of the main kubernetes reconciliation loop which aims to
-// move the current state of the cluster closer to the desired state.
-// TODO(user): Modify the Reconcile function to compare the state specified by
-// the Workloadidentity object against the actual cluster state, and then
-// perform operations to make the cluster state reflect the state specified by
-// the user.
-//
-// For more details, check Reconcile and its Result here:
-// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.21.0/pkg/reconcile
 func (r *WorkloadidentityReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	_ = logf.FromContext(ctx)
+	r.ctx = ctx
+	r.log = logf.FromContext(ctx)
+	r.log.Info("Reconciling Workloadidentity", "namespace", req.Namespace, "name", req.Name)
 
-	// TODO(user): your logic here
+	r.workloadidentity = &wi.Workloadidentity{}
+	if err := r.Get(ctx, req.NamespacedName, r.workloadidentity); err != nil {
+		if errors.IsNotFound(err) {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
+	}
 
+	// Create Azure client credential
+	r.log.Info("Creating Azure client credential")
+	azureCredential, err := utils.NewAzureClientCredential(r.ctx, r.Client, r.workloadidentity.Namespace, r.workloadidentity.Spec.Credential)
+	if err != nil {
+		return r.handleError(err, "AzureCredentialCreationFailed", "Failed to create Azure client credential", true)
+	}
+
+	// Create Azure workload identity client
+	r.log.Info("Creating Azure workload identity client")
+	r.azureWiClient, err = utils.NewAzureWorkloadIdentityClient(azureCredential, r.workloadidentity)
+	if err != nil {
+		return r.handleError(err, "AzureClientInitializationFailed", "Failed to initialize Azure workload identity client", true)
+	}
+
+	// Handle deletion
+	r.log.Info("Handling Workloadidentity deletion")
+	if r.workloadidentity.DeletionTimestamp != nil {
+		r.log.Info("Handling Workloadidentity deletion")
+		return r.handleDeletion()
+	}
+
+	// Add finalizer
+	r.log.Info("Adding finalizer")
+	if !controllerutil.ContainsFinalizer(r.workloadidentity, workloadidentityFinalizer) {
+		controllerutil.AddFinalizer(r.workloadidentity, workloadidentityFinalizer)
+		if err := r.Update(r.ctx, r.workloadidentity); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
+	// Ensure workload identity
+	r.log.Info("Ensuring workload identity")
+	response, err := r.azureWiClient.EnsureWorkloadIdentity(r.ctx)
+	if err != nil {
+		return r.handleError(err, "WorkloadIdentityReconcileFailed", "Failed to ensure workload identity", true)
+	}
+	r.workloadidentity.Status.WorkloadIdentityId = *response.ID
+	r.updateResourceStatus(&wi.AzureWorkloadIdentityResource{
+		ID:   *response.ID,
+		Name: *response.Identity.Name,
+		Type: "WorkloadIdentity",
+	})
+
+	// Get Issuer to retrieve issuer URL for federated credential
+	r.log.Info("Getting Issuer for issuer URL")
+	issuer := &wi.Issuer{}
+	issuerKey := types.NamespacedName{
+		Name:      r.workloadidentity.Spec.IssuerRef.Name,
+		Namespace: r.workloadidentity.Spec.IssuerRef.Namespace,
+	}
+	if issuerKey.Namespace == "" {
+		issuerKey.Namespace = r.workloadidentity.Namespace
+	}
+	if err := r.Get(r.ctx, issuerKey, issuer); err != nil {
+		return r.handleError(err, "IssuerNotFound", "Failed to get Issuer resource", true)
+	}
+
+	if issuer.Status.IssuerURL == "" {
+		return r.handleError(fmt.Errorf("issuer URL not available"), "IssuerNotReady", "Issuer does not have issuer URL set", true)
+	}
+
+	// Ensure federated identity credential
+	r.log.Info("Ensuring federated identity credential")
+	if err := r.azureWiClient.EnsureFederatedIdentityCredential(r.ctx, issuer.Status.IssuerURL); err != nil {
+		return r.handleError(err, "FederatedCredentialFailed", "Failed to ensure federated identity credential", true)
+	}
+
+	// Ensure permissions
+	r.log.Info("Ensuring permissions")
+	roleAssignments, err := r.azureWiClient.EnsurePermissions(r.ctx, r.Client)
+	if err != nil {
+		return r.handleError(err, "RoleAssignmentReconcileFailed", "Failed to ensure role assignments", true)
+	}
+
+	for _, roleAssignment := range roleAssignments {
+		r.updateResourceStatus(&wi.AzureWorkloadIdentityResource{
+			ID:   *roleAssignment.ID,
+			Name: *roleAssignment.Name,
+			Type: "RoleAssignment",
+		})
+	}
+
+	// Create service account
+	r.log.Info("Ensuring service account")
+	clientID := *response.Identity.Properties.ClientID
+	tenantID := azureCredential.Credential.TenantID
+	err = r.ensureWIServiceAccount(r.ctx, clientID, tenantID)
+	if err != nil {
+		return r.handleError(err, "ServiceAccountReconcileFailed", "Failed to create service account", true)
+	}
+
+	return r.handleSuccess()
+}
+
+func (r *WorkloadidentityReconciler) handleSuccess() (ctrl.Result, error) {
+	r.log.Info("Handling success")
+
+	r.updateWorkloadidentityCondition(wi.WorkloadIdentityConditionReady, metav1.ConditionTrue, "Ready", "Workloadidentity is ready")
+	err := r.Status().Update(r.ctx, r.workloadidentity)
+	if err != nil {
+		return ctrl.Result{Requeue: errors.IsConflict(err)}, nil
+	}
 	return ctrl.Result{}, nil
+}
+
+func (r *WorkloadidentityReconciler) handleError(err error, reason string, message string, requeue bool) (ctrl.Result, error) {
+	detailedMessage := fmt.Sprintf("%s: %v", message, err)
+	r.log.Info("Handling error", "reason", reason, "message", detailedMessage)
+
+	r.updateWorkloadidentityCondition(wi.WorkloadIdentityConditionReady, metav1.ConditionFalse, reason, detailedMessage)
+	err2 := r.Status().Update(r.ctx, r.workloadidentity)
+	if err2 != nil {
+		return ctrl.Result{Requeue: errors.IsConflict(err2)}, nil
+	}
+	if requeue {
+		return ctrl.Result{Requeue: true}, err
+	}
+	return ctrl.Result{}, err
+}
+
+func (r *WorkloadidentityReconciler) updateResourceStatus(resource *wi.AzureWorkloadIdentityResource) {
+	if resource == nil {
+		return
+	}
+
+	for i, existing := range r.workloadidentity.Status.AzureResourcesCreated {
+		if existing.ID != "" && existing.ID == resource.ID {
+			r.workloadidentity.Status.AzureResourcesCreated[i] = *resource
+			r.workloadidentity.Status.ObservedGeneration = r.workloadidentity.Generation
+			return
+		}
+	}
+
+	r.workloadidentity.Status.AzureResourcesCreated = append(r.workloadidentity.Status.AzureResourcesCreated, *resource)
+	r.workloadidentity.Status.ObservedGeneration = r.workloadidentity.Generation
+}
+
+func (r *WorkloadidentityReconciler) updateWorkloadidentityCondition(conditionType wi.WorkloadIdentityConditionType, status metav1.ConditionStatus, reason string, message string) {
+	apimeta.SetStatusCondition(&r.workloadidentity.Status.Conditions, metav1.Condition{
+		Type:    string(conditionType),
+		Status:  status,
+		Reason:  reason,
+		Message: message,
+	})
+}
+
+func (r *WorkloadidentityReconciler) handleDeletion() (ctrl.Result, error) {
+	r.log.Info("Handling Workloadidentity deletion", "name", r.workloadidentity.Name)
+
+	// Check if finalizer is present
+	if !controllerutil.ContainsFinalizer(r.workloadidentity, workloadidentityFinalizer) {
+		// Finalizer already removed, nothing to do
+		return ctrl.Result{}, nil
+	}
+
+	// Check deletion policy
+	if r.workloadidentity.Spec.DeletionPolicy == "remove" {
+		// Delete service account if it's in a different namespace (cross-namespace scenario)
+		// For same-namespace, Kubernetes will handle deletion via owner reference
+		if r.workloadidentity.Namespace != r.workloadidentity.Spec.TargetNamespace {
+			err := r.deleteWIServiceAccount(r.ctx)
+			if err != nil {
+				r.log.Error(err, "Failed to delete service account, will continue with cleanup")
+				// Continue with cleanup even if service account deletion fails
+			}
+		}
+
+		// Delete Azure resources using the existing client
+		if r.azureWiClient != nil {
+			r.log.Info("Deleting Azure workload identity resources")
+			err := r.azureWiClient.DeleteWorkloadIdentity(r.ctx)
+			if err != nil {
+				r.log.Error(err, "Failed to delete Azure workload identity, will continue with finalizer removal")
+				// Continue with finalizer removal even if deletion fails
+			} else {
+				r.log.Info("Successfully deleted Azure workload identity resources")
+			}
+		}
+	}
+
+	// Remove finalizer
+	controllerutil.RemoveFinalizer(r.workloadidentity, workloadidentityFinalizer)
+	if err := r.Update(r.ctx, r.workloadidentity); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	r.log.Info("Successfully completed Workloadidentity deletion")
+	return ctrl.Result{}, nil
+}
+
+func (r *WorkloadidentityReconciler) ensureWIServiceAccount(ctx context.Context, clientID string, tenantID string) error {
+	serviceAccount := &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      r.workloadidentity.Spec.ServiceAccountName,
+			Namespace: r.workloadidentity.Spec.TargetNamespace,
+		},
+	}
+
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, serviceAccount, func() error {
+		// Set owner reference only if service account is in the same namespace as WorkloadIdentity
+		// Kubernetes doesn't allow cross-namespace owner references
+		if r.workloadidentity.Namespace == r.workloadidentity.Spec.TargetNamespace {
+			if err := controllerutil.SetControllerReference(r.workloadidentity, serviceAccount, r.Scheme); err != nil {
+				return err
+			}
+		} else {
+			// For cross-namespace, add labels to identify the owner instead
+			if serviceAccount.Labels == nil {
+				serviceAccount.Labels = make(map[string]string)
+			}
+			serviceAccount.Labels["workloadidentity.stakater.com/owner-name"] = r.workloadidentity.Name
+			serviceAccount.Labels["workloadidentity.stakater.com/owner-namespace"] = r.workloadidentity.Namespace
+		}
+
+		// Ensure annotations are set/updated
+		if serviceAccount.Annotations == nil {
+			serviceAccount.Annotations = make(map[string]string)
+		}
+		serviceAccount.Annotations["azure.workload.identity/client-id"] = clientID
+		serviceAccount.Annotations["azure.workload.identity/tenant-id"] = tenantID
+
+		return nil
+	})
+
+	return err
+}
+
+func (r *WorkloadidentityReconciler) deleteWIServiceAccount(ctx context.Context) error {
+	serviceAccount := &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      r.workloadidentity.Spec.ServiceAccountName,
+			Namespace: r.workloadidentity.Spec.TargetNamespace,
+		},
+	}
+
+	// Check if service account exists
+	err := r.Client.Get(ctx, types.NamespacedName{
+		Name:      serviceAccount.Name,
+		Namespace: serviceAccount.Namespace,
+	}, serviceAccount)
+	if err != nil {
+		if errors.IsNotFound(err) {
+			// Service account doesn't exist, nothing to delete
+			r.log.Info("Service account does not exist, skipping deletion", "namespace", serviceAccount.Namespace, "name", serviceAccount.Name)
+			return nil
+		}
+		return fmt.Errorf("failed to get service account: %w", err)
+	}
+
+	// Verify it's owned by this WorkloadIdentity (check labels for cross-namespace)
+	if serviceAccount.Labels != nil {
+		ownerName := serviceAccount.Labels["workloadidentity.stakater.com/owner-name"]
+		ownerNamespace := serviceAccount.Labels["workloadidentity.stakater.com/owner-namespace"]
+		if ownerName != r.workloadidentity.Name || ownerNamespace != r.workloadidentity.Namespace {
+			r.log.Info("Service account is not owned by this WorkloadIdentity, skipping deletion",
+				"namespace", serviceAccount.Namespace,
+				"name", serviceAccount.Name,
+				"expectedOwner", fmt.Sprintf("%s/%s", r.workloadidentity.Namespace, r.workloadidentity.Name),
+				"actualOwner", fmt.Sprintf("%s/%s", ownerNamespace, ownerName))
+			return nil
+		}
+	} else if r.workloadidentity.Namespace != r.workloadidentity.Spec.TargetNamespace {
+		// Cross-namespace scenario but no labels - might be managed by owner reference from another resource
+		r.log.Info("Service account has no ownership labels, skipping deletion", "namespace", serviceAccount.Namespace, "name", serviceAccount.Name)
+		return nil
+	}
+
+	// Delete the service account
+	r.log.Info("Deleting service account", "namespace", serviceAccount.Namespace, "name", serviceAccount.Name)
+	if err := r.Client.Delete(ctx, serviceAccount); err != nil {
+		if errors.IsNotFound(err) {
+			// Already deleted, nothing to do
+			return nil
+		}
+		return fmt.Errorf("failed to delete service account: %w", err)
+	}
+
+	return nil
+}
+
+// findWorkloadidentitiesForSecret finds all Workloadidentities that reference a specific secret
+func (r *WorkloadidentityReconciler) findWorkloadidentitiesForSecret(ctx context.Context, secret client.Object) []reconcile.Request {
+	log := logf.FromContext(ctx)
+
+	// List all Workloadidentities
+	wiList := &wi.WorkloadidentityList{}
+	if err := r.List(ctx, wiList); err != nil {
+		log.Error(err, "Failed to list Workloadidentities for secret mapping")
+		return []reconcile.Request{}
+	}
+
+	var requests []reconcile.Request
+	for _, wi := range wiList.Items {
+		// Check if the workloadidentity references this secret
+		if wi.Spec.Credential.SecretCredential != nil &&
+			wi.Spec.Credential.SecretCredential.SecretName == secret.GetName() &&
+			wi.Namespace == secret.GetNamespace() {
+			requests = append(requests, reconcile.Request{
+				NamespacedName: client.ObjectKey{
+					Name:      wi.Name,
+					Namespace: wi.Namespace,
+				},
+			})
+		}
+	}
+
+	return requests
+}
+
+// findWorkloadidentitiesForServiceAccount finds all Workloadidentities that reference a specific service account
+// It checks for:
+// 1. ServiceAccount used for credential (in same namespace as Workloadidentity)
+// 2. ServiceAccount created by the controller (in target namespace)
+func (r *WorkloadidentityReconciler) findWorkloadidentitiesForServiceAccount(ctx context.Context, serviceAccount client.Object) []reconcile.Request {
+	log := logf.FromContext(ctx)
+
+	// List all Workloadidentities
+	wiList := &wi.WorkloadidentityList{}
+	if err := r.List(ctx, wiList); err != nil {
+		log.Error(err, "Failed to list Workloadidentities for service account mapping")
+		return []reconcile.Request{}
+	}
+
+	var requests []reconcile.Request
+	for _, wi := range wiList.Items {
+		// Check if the workloadidentity references this service account for credential
+		// (ServiceAccount in same namespace as Workloadidentity)
+		if wi.Spec.Credential.ServiceAccountCredential != nil &&
+			wi.Spec.Credential.ServiceAccountCredential.ServiceAccountName == serviceAccount.GetName() &&
+			wi.Namespace == serviceAccount.GetNamespace() {
+			requests = append(requests, reconcile.Request{
+				NamespacedName: client.ObjectKey{
+					Name:      wi.Name,
+					Namespace: wi.Namespace,
+				},
+			})
+			continue
+		}
+
+		// Check if this is the ServiceAccount created by the controller
+		// (ServiceAccount in target namespace with the specified name)
+		if wi.Spec.ServiceAccountName == serviceAccount.GetName() &&
+			wi.Spec.TargetNamespace == serviceAccount.GetNamespace() {
+			requests = append(requests, reconcile.Request{
+				NamespacedName: client.ObjectKey{
+					Name:      wi.Name,
+					Namespace: wi.Namespace,
+				},
+			})
+		}
+	}
+
+	return requests
+}
+
+// findWorkloadidentitiesForIssuer finds all Workloadidentities that reference a specific Issuer
+func (r *WorkloadidentityReconciler) findWorkloadidentitiesForIssuer(ctx context.Context, issuer client.Object) []reconcile.Request {
+	log := logf.FromContext(ctx)
+
+	// List all Workloadidentities
+	wiList := &wi.WorkloadidentityList{}
+	if err := r.List(ctx, wiList); err != nil {
+		log.Error(err, "Failed to list Workloadidentities for issuer mapping")
+		return []reconcile.Request{}
+	}
+
+	var requests []reconcile.Request
+	issuerNamespace := issuer.GetNamespace()
+
+	for _, wi := range wiList.Items {
+		// Check if the workloadidentity references this issuer
+		// If issuerRef.namespace is empty, it means same namespace as Workloadidentity
+		refNamespace := wi.Spec.IssuerRef.Namespace
+		if refNamespace == "" {
+			refNamespace = wi.Namespace
+		}
+
+		if wi.Spec.IssuerRef.Name == issuer.GetName() &&
+			refNamespace == issuerNamespace {
+			requests = append(requests, reconcile.Request{
+				NamespacedName: client.ObjectKey{
+					Name:      wi.Name,
+					Namespace: wi.Namespace,
+				},
+			})
+		}
+	}
+
+	return requests
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *WorkloadidentityReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&workloadidentityv1alpha1.Workloadidentity{}).
+		For(&wi.Workloadidentity{}, builder.WithPredicates(predicate.Funcs{
+			CreateFunc: func(e event.CreateEvent) bool {
+				return true
+			},
+			UpdateFunc: func(e event.UpdateEvent) bool {
+				oldWI, ok := e.ObjectOld.(*wi.Workloadidentity)
+				if !ok {
+					return false
+				}
+				newWI, ok := e.ObjectNew.(*wi.Workloadidentity)
+				if !ok {
+					return false
+				}
+				// Reconcile if spec changed
+				if !equality.Semantic.DeepEqual(oldWI.Spec, newWI.Spec) {
+					return true
+				}
+				// Reconcile if deletion timestamp was added (deletion triggered)
+				if oldWI.DeletionTimestamp == nil && newWI.DeletionTimestamp != nil {
+					return true
+				}
+				return false
+			},
+			DeleteFunc: func(e event.DeleteEvent) bool {
+				return true
+			},
+		})).
+		Watches(
+			&corev1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(r.findWorkloadidentitiesForSecret),
+			builder.WithPredicates(predicate.Funcs{
+				CreateFunc: func(e event.CreateEvent) bool {
+					return true // Watch all secret creations
+				},
+				UpdateFunc: func(e event.UpdateEvent) bool {
+					// Reconcile if secret data changed
+					oldSecret, ok := e.ObjectOld.(*corev1.Secret)
+					if !ok {
+						return false
+					}
+					newSecret, ok := e.ObjectNew.(*corev1.Secret)
+					if !ok {
+						return false
+					}
+
+					// Check if data changed
+					if len(oldSecret.Data) != len(newSecret.Data) {
+						return true
+					}
+					for k, v := range oldSecret.Data {
+						if string(newSecret.Data[k]) != string(v) {
+							return true
+						}
+					}
+					return false
+				},
+				DeleteFunc: func(e event.DeleteEvent) bool {
+					return true // Watch all secret deletions
+				},
+			}),
+		).
+		Watches(
+			&corev1.ServiceAccount{},
+			handler.EnqueueRequestsFromMapFunc(r.findWorkloadidentitiesForServiceAccount),
+			builder.WithPredicates(predicate.Funcs{
+				CreateFunc: func(e event.CreateEvent) bool {
+					return true // Watch all service account creations
+				},
+				UpdateFunc: func(e event.UpdateEvent) bool {
+					// Reconcile if service account annotations changed (for workload identity)
+					oldSA, ok := e.ObjectOld.(*corev1.ServiceAccount)
+					if !ok {
+						return false
+					}
+					newSA, ok := e.ObjectNew.(*corev1.ServiceAccount)
+					if !ok {
+						return false
+					}
+
+					// Check if annotations changed
+					if len(oldSA.Annotations) != len(newSA.Annotations) {
+						return true
+					}
+					for k, v := range oldSA.Annotations {
+						if newSA.Annotations[k] != v {
+							return true
+						}
+					}
+					return false
+				},
+				DeleteFunc: func(e event.DeleteEvent) bool {
+					return true // Watch all service account deletions
+				},
+			}),
+		).
+		Watches(
+			&wi.Issuer{},
+			handler.EnqueueRequestsFromMapFunc(r.findWorkloadidentitiesForIssuer),
+			builder.WithPredicates(predicate.Funcs{
+				CreateFunc: func(e event.CreateEvent) bool {
+					return true // Watch all issuer creations
+				},
+				UpdateFunc: func(e event.UpdateEvent) bool {
+					// Reconcile if issuer status.issuerURL changed
+					oldIssuer, ok := e.ObjectOld.(*wi.Issuer)
+					if !ok {
+						return false
+					}
+					newIssuer, ok := e.ObjectNew.(*wi.Issuer)
+					if !ok {
+						return false
+					}
+
+					// Check if issuerURL changed
+					if oldIssuer.Status.IssuerURL != newIssuer.Status.IssuerURL {
+						return true
+					}
+					// Also reconcile if spec changed (might affect issuerURL generation)
+					if !equality.Semantic.DeepEqual(oldIssuer.Spec, newIssuer.Spec) {
+						return true
+					}
+					return false
+				},
+				DeleteFunc: func(e event.DeleteEvent) bool {
+					return true // Watch all issuer deletions
+				},
+			}),
+		).
 		Named("workloadidentity").
 		Complete(r)
 }

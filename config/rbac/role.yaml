@@ -7,11 +7,22 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - configmaps
   - secrets
-  - serviceaccounts
   verbs:
   - get
   - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - serviceaccounts
+  verbs:
+  - create
+  - get
+  - list
+  - patch
+  - update
   - watch
 - apiGroups:
   - config.openshift.io

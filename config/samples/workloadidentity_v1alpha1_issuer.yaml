@@ -16,8 +16,10 @@ spec:
 
   # Service account signing key secret (separate reference)
   serviceAccountSigningSecret:
-    secretName: sa-signing-key
-    namespace: workload-identity-operator
+    secretName: bound-service-account-signing-key
+    namespace: openshift-kube-apiserver
+    keyMappings:
+      SERVICE_ACCOUNT_SIGNING_KEY: "service-account.key"
 
   # Azure placement (defaults apply if omitted)
   resourceGroup: "workload-identity-operator"
