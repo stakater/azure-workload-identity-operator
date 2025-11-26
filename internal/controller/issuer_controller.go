@@ -92,72 +92,81 @@ func (r *IssuerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	r.log.Info("Creating Azure client credential")
 	azureCredential, err := utils.NewAzureClientCredential(ctx, r.Client, r.issuer.Namespace, r.issuer.Spec.Credential)
 	if err != nil {
-		return r.HandleError(err, "ResourceCreationFailed", "Failed to create Azure client credential", true)
+		return r.HandleError(err, "ResourceCreationFailed", "Failed to create Azure client credential")
 	}
 
 	r.log.Info("Creating Azure issuer client")
 	r.azureIssuerClient, err = utils.NewAzureIssuerClient(azureCredential, r.issuer)
 	if err != nil {
-		return r.HandleError(err, "ResourceCreationFailed", "Failed to create Azure issuer client", true)
+		return r.HandleError(err, "ResourceCreationFailed", "Failed to create Azure issuer client")
 	}
 
 	r.log.Info("Adding finalizer")
 	if !controllerutil.ContainsFinalizer(r.issuer, issuerFinalizer) {
 		controllerutil.AddFinalizer(r.issuer, issuerFinalizer)
 		if err := r.Update(ctx, r.issuer); err != nil {
-			return r.HandleError(err, "FinalizerAddFailed", "Failed to add finalizer", true)
+			return r.HandleError(err, "FinalizerAddFailed", "Failed to add finalizer")
 		}
 	}
 
 	r.log.Info("Creating or updating resource group")
 	resourceGroup, err := r.azureIssuerClient.CreateOrUpdateResourceGroup(ctx)
 	if err != nil {
-		return r.HandleError(err, "ResourceGroupFailed", "Failed to create or update resource group", true)
+		return r.HandleError(err, "ResourceGroupFailed", "Failed to create or update resource group")
 	}
-	r.updateResourceStatus(&wi.AzureIssuerResource{
+	err = r.updateResourceStatus(&wi.AzureIssuerResource{
 		ID:            *resourceGroup.ID,
 		Type:          "ResourceGroup",
 		Name:          *resourceGroup.Name,
 		ResourceGroup: *resourceGroup.Name,
 		Location:      *resourceGroup.Location,
 	})
+	if err != nil {
+		return r.HandleError(err, "ResourceStatusUpdateFailed", "Failed to update resource status")
+	}
 
 	r.log.Info("Creating or updating storage account")
 	storageAccount, err := r.azureIssuerClient.CreateStorageAccount(ctx)
 	if err != nil {
-		return r.HandleError(err, "StorageAccountFailed", "Failed to create storage account", true)
+		return r.HandleError(err, "StorageAccountFailed", "Failed to create storage account")
 	}
-	r.updateResourceStatus(&wi.AzureIssuerResource{
+	err = r.updateResourceStatus(&wi.AzureIssuerResource{
 		ID:            *storageAccount.ID,
 		Type:          "StorageAccount",
 		Name:          *storageAccount.Name,
 		ResourceGroup: *resourceGroup.Name,
 		Location:      *storageAccount.Location,
 	})
+	if err != nil {
+		return r.HandleError(err, "ResourceStatusUpdateFailed", "Failed to update resource status")
+	}
 
 	r.log.Info("Creating or updating blob container")
 	blobContainer, err := r.azureIssuerClient.CreateBlobContainer(ctx)
 	if err != nil {
-		return r.HandleError(err, "BlobContainerFailed", "Failed to create blob container", true)
+		return r.HandleError(err, "BlobContainerFailed", "Failed to create blob container")
 	}
-	r.updateResourceStatus(&wi.AzureIssuerResource{
+	err = r.updateResourceStatus(&wi.AzureIssuerResource{
 		ID:            *blobContainer.ID,
 		Type:          "BlobContainer",
 		Name:          *blobContainer.Name,
 		ResourceGroup: *resourceGroup.Name,
 		Location:      *storageAccount.Location,
 	})
+	if err != nil {
+		return r.HandleError(err, "ResourceStatusUpdateFailed", "Failed to update resource status")
+	}
 
 	r.log.Info("Uploading OIDC documents")
 	if err := r.azureIssuerClient.UploadOIDCDocuments(ctx, r.Client); err != nil {
-		return r.HandleError(err, "OIDCUploadFailed", "Failed to upload OIDC documents", true)
+		return r.HandleError(err, "OIDCUploadFailed", "Failed to upload OIDC documents")
 	}
 	r.issuer.Status.IssuerURL = r.azureIssuerClient.GetIssuerURL()
 
 	r.log.Info("Updating OpenShift authentication issuer")
 	err = utils.UpdateOpenShiftAuthenticationIssuer(ctx, r.Client, r.issuer.Status.IssuerURL)
 	if err != nil {
-		return r.HandleError(err, "SAIssuerUpdateFailed", "Failed to update OpenShift authentication issuer", false)
+		return r.HandleError(err, "OpenShiftAuthenticationIssuerUpdateFailed", "Failed to update OpenShift authentication issuer")
 	}
 
 	r.log.Info("Reconcile success")
@@ -166,42 +175,31 @@ func (r *IssuerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 func (r *IssuerReconciler) HandleSuccess() (ctrl.Result, error) {
 	r.log.Info("Handling success")
-	r.updateIssuerCondition(wi.IssuerConditionReady, metav1.ConditionTrue, "", "Issuer is ready")
-
-	patch := client.MergeFrom(r.original)
-	err := r.Status().Patch(r.ctx, r.issuer, patch)
-	if err != nil {
-		return ctrl.Result{Requeue: errors.IsConflict(err)}, nil
-	}
-	return ctrl.Result{}, nil
+	r.updateIssuerCondition(wi.IssuerConditionReady, metav1.ConditionTrue, "Ready", "Issuer is ready")
+	return ctrl.Result{}, r.Status().Update(r.ctx, r.issuer)
 }
 
-func (r *IssuerReconciler) HandleError(err error, reason string, message string, requeue bool) (ctrl.Result, error) {
+func (r *IssuerReconciler) HandleError(err error, reason string, message string) (ctrl.Result, error) {
 	r.log.Info("Handling error")
-
 	r.updateIssuerCondition(wi.IssuerConditionReady, metav1.ConditionFalse, reason, err.Error())
-
-	patch := client.MergeFrom(r.original)
-	err2 := r.Status().Patch(r.ctx, r.issuer, patch)
-	if err2 != nil {
-		return ctrl.Result{Requeue: errors.IsConflict(err2)}, nil
-	}
-	return ctrl.Result{Requeue: requeue}, nil
+	return ctrl.Result{}, r.Status().Patch(r.ctx, r.issuer, client.MergeFrom(r.original))
 }
 
-func (r *IssuerReconciler) updateResourceStatus(resource *wi.AzureIssuerResource) {
+func (r *IssuerReconciler) updateResourceStatus(resource *wi.AzureIssuerResource) error {
 	if resource == nil {
-		return
+		return nil
 	}
 
 	for i, existing := range r.issuer.Status.AzureResourcesCreated {
 		if existing.ID != "" && existing.ID == resource.ID {
 			r.issuer.Status.AzureResourcesCreated[i] = *resource
-			return
+			return nil
 		}
 	}
 
 	r.issuer.Status.AzureResourcesCreated = append(r.issuer.Status.AzureResourcesCreated, *resource)
+
+	return r.Status().Patch(r.ctx, r.issuer, client.MergeFrom(r.original))
 }
 
 // handleDeletion handles the deletion of an Issuer resource
@@ -266,46 +264,62 @@ func (r *IssuerReconciler) updateIssuerCondition(conditionType wi.IssuerConditio
 
 // findIssuersForSecret finds all Issuers that reference a specific secret
 func (r *IssuerReconciler) findIssuersForSecret(ctx context.Context, secret client.Object) []reconcile.Request {
-	log := logf.FromContext(ctx)
+	typedSecret, ok := secret.(*corev1.Secret)
+	if !ok {
+		return []reconcile.Request{}
+	}
 
 	// List all Issuers
 	issuerList := &wi.IssuerList{}
 	if err := r.List(ctx, issuerList); err != nil {
-		log.Error(err, "Failed to list Issuers for secret mapping")
 		return []reconcile.Request{}
 	}
 
 	var requests []reconcile.Request
 	for _, issuer := range issuerList.Items {
-		// Check if the issuer references this secret
-		if issuer.Spec.Credential.SecretCredential != nil &&
-			issuer.Spec.Credential.SecretCredential.SecretName == secret.GetName() &&
-			issuer.Namespace == secret.GetNamespace() {
-			log.Info("Secret matches Issuer reference, triggering reconciliation",
-				"secret", secret.GetName(),
-				"secretNamespace", secret.GetNamespace(),
-				"issuer", issuer.Name,
-				"issuerNamespace", issuer.Namespace)
-			requests = append(requests, reconcile.Request{
-				NamespacedName: client.ObjectKey{
-					Name:      issuer.Name,
-					Namespace: issuer.Namespace,
-				},
-			})
+		if !issuerReferencesSecret(&issuer, typedSecret) {
+			continue
 		}
+
+		requests = append(requests, reconcile.Request{
+			NamespacedName: client.ObjectKey{
+				Name:      issuer.Name,
+				Namespace: issuer.Namespace,
+			},
+		})
 	}
 
 	return requests
 }
 
+func issuerReferencesSecret(issuer *wi.Issuer, secret *corev1.Secret) bool {
+	if issuer == nil || secret == nil {
+		return false
+	}
+
+	secretName := secret.GetName()
+	secretNamespace := secret.GetNamespace()
+
+	if secretName == "" || secretNamespace == "" {
+		return false
+	}
+
+	credentialSecret := issuer.Spec.Credential.SecretCredential
+	if credentialSecret != nil &&
+		issuer.Namespace == secretNamespace &&
+		credentialSecret.SecretName == secretName {
+		return true
+	}
+
+	signingSecret := issuer.Spec.ServiceAccountSigningSecret
+	return signingSecret.SecretName == secretName && signingSecret.Namespace == secretNamespace
+}
+
 // findIssuersForServiceAccount finds all Issuers that reference a specific service account
 func (r *IssuerReconciler) findIssuersForServiceAccount(ctx context.Context, serviceAccount client.Object) []reconcile.Request {
-	log := logf.FromContext(ctx)
-
 	// List all Issuers
 	issuerList := &wi.IssuerList{}
 	if err := r.List(ctx, issuerList); err != nil {
-		log.Error(err, "Failed to list Issuers for service account mapping")
 		return []reconcile.Request{}
 	}
 
@@ -315,11 +329,6 @@ func (r *IssuerReconciler) findIssuersForServiceAccount(ctx context.Context, ser
 		if issuer.Spec.Credential.ServiceAccountCredential != nil &&
 			issuer.Spec.Credential.ServiceAccountCredential.ServiceAccountName == serviceAccount.GetName() &&
 			issuer.Namespace == serviceAccount.GetNamespace() {
-			log.Info("ServiceAccount matches Issuer reference, triggering reconciliation",
-				"serviceAccount", serviceAccount.GetName(),
-				"serviceAccountNamespace", serviceAccount.GetNamespace(),
-				"issuer", issuer.Name,
-				"issuerNamespace", issuer.Namespace)
 			requests = append(requests, reconcile.Request{
 				NamespacedName: client.ObjectKey{
 					Name:      issuer.Name,

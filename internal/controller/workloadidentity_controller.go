@@ -87,14 +87,14 @@ func (r *WorkloadidentityReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	r.log.Info("Creating Azure client credential")
 	azureCredential, err := utils.NewAzureClientCredential(r.ctx, r.Client, r.workloadidentity.Namespace, r.workloadidentity.Spec.Credential)
 	if err != nil {
-		return r.handleError(err, "AzureCredentialCreationFailed", "Failed to create Azure client credential", true)
+		return r.handleError(err, "AzureCredentialCreationFailed", "Failed to create Azure client credential")
 	}
 
 	// Create Azure workload identity client
 	r.log.Info("Creating Azure workload identity client")
 	r.azureWiClient, err = utils.NewAzureWorkloadIdentityClient(azureCredential, r.workloadidentity)
 	if err != nil {
-		return r.handleError(err, "AzureClientInitializationFailed", "Failed to initialize Azure workload identity client", true)
+		return r.handleError(err, "AzureClientInitializationFailed", "Failed to initialize Azure workload identity client")
 	}
 
 	// Handle deletion
@@ -125,48 +125,54 @@ func (r *WorkloadidentityReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	}
 	if err := r.Get(r.ctx, issuerKey, issuer); err != nil {
 		if errors.IsNotFound(err) {
-			return r.handleError(err, "IssuerNotFound", "Failed to get Issuer resource", false)
+			return r.handleError(err, "IssuerNotFound", "Failed to get Issuer resource")
 		}
 
-		return r.handleError(err, "IssuerNotFound", "Failed to get Issuer resource", true)
+		return r.handleError(err, "IssuerNotFound", "Failed to get Issuer resource")
 	}
 
 	if issuer.Status.IssuerURL == "" {
-		return r.handleError(fmt.Errorf("issuer URL not available"), "IssuerNotReady", "Issuer does not have issuer URL set", true)
+		return r.handleError(fmt.Errorf("issuer URL not available"), "IssuerNotReady", "Issuer does not have issuer URL set")
 	}
 
 	// Ensure workload identity
 	r.log.Info("Ensuring workload identity")
 	response, err := r.azureWiClient.EnsureWorkloadIdentity(r.ctx)
 	if err != nil {
-		return r.handleError(err, "WorkloadIdentityReconcileFailed", "Failed to ensure workload identity", true)
+		return r.handleError(err, "WorkloadIdentityReconcileFailed", "Failed to ensure workload identity")
 	}
 	r.workloadidentity.Status.WorkloadIdentityId = *response.ID
-	r.updateResourceStatus(&wi.AzureWorkloadIdentityResource{
+	err = r.updateResourceStatus(&wi.AzureWorkloadIdentityResource{
 		ID:   *response.ID,
 		Name: *response.Identity.Name,
 		Type: "WorkloadIdentity",
 	})
+	if err != nil {
+		return r.handleError(err, "ResourceStatusUpdateFailed", "Failed to update resource status")
+	}
 
 	// Ensure federated identity credential
 	r.log.Info("Ensuring federated identity credential")
 	if err := r.azureWiClient.EnsureFederatedIdentityCredential(r.ctx, issuer.Status.IssuerURL); err != nil {
-		return r.handleError(err, "FederatedCredentialFailed", "Failed to ensure federated identity credential", true)
+		return r.handleError(err, "FederatedCredentialFailed", "Failed to ensure federated identity credential")
 	}
 
 	// Ensure permissions
 	r.log.Info("Ensuring permissions")
 	roleAssignments, err := r.azureWiClient.EnsurePermissions(r.ctx, r.Client)
 	if err != nil {
-		return r.handleError(err, "RoleAssignmentReconcileFailed", "Failed to ensure role assignments", true)
+		return r.handleError(err, "RoleAssignmentReconcileFailed", "Failed to ensure role assignments")
 	}
 
 	for _, roleAssignment := range roleAssignments {
-		r.updateResourceStatus(&wi.AzureWorkloadIdentityResource{
+		err = r.updateResourceStatus(&wi.AzureWorkloadIdentityResource{
 			ID:   *roleAssignment.ID,
 			Name: *roleAssignment.Name,
 			Type: "RoleAssignment",
 		})
+		if err != nil {
+			return r.handleError(err, "ResourceStatusUpdateFailed", "Failed to update resource status")
+		}
 	}
 
 	// Create service account
@@ -175,7 +181,7 @@ func (r *WorkloadidentityReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	tenantID := azureCredential.Credential.TenantID
 	err = r.ensureWIServiceAccount(r.ctx, clientID, tenantID)
 	if err != nil {
-		return r.handleError(err, "ServiceAccountReconcileFailed", "Failed to create service account", true)
+		return r.handleError(err, "ServiceAccountReconcileFailed", "Failed to create service account")
 	}
 
 	return r.handleSuccess()
@@ -183,49 +189,34 @@ func (r *WorkloadidentityReconciler) Reconcile(ctx context.Context, req ctrl.Req
 
 func (r *WorkloadidentityReconciler) handleSuccess() (ctrl.Result, error) {
 	r.log.Info("Handling success")
-
 	r.updateWorkloadidentityCondition(wi.WorkloadIdentityConditionReady, metav1.ConditionTrue, "Ready", "Workloadidentity is ready")
-
-	patch := client.MergeFrom(r.original)
-	err := r.Status().Patch(r.ctx, r.workloadidentity, patch)
-	if err != nil {
-		return ctrl.Result{Requeue: errors.IsConflict(err)}, nil
-	}
-	return ctrl.Result{}, nil
+	return ctrl.Result{}, r.Status().Patch(r.ctx, r.workloadidentity, client.MergeFrom(r.original))
 }
 
-func (r *WorkloadidentityReconciler) handleError(err error, reason string, message string, requeue bool) (ctrl.Result, error) {
+func (r *WorkloadidentityReconciler) handleError(err error, reason string, message string) (ctrl.Result, error) {
 	detailedMessage := fmt.Sprintf("%s: %v", message, err)
 	r.log.Info("Handling error", "reason", reason, "message", detailedMessage)
-
 	r.updateWorkloadidentityCondition(wi.WorkloadIdentityConditionReady, metav1.ConditionFalse, reason, detailedMessage)
-
-	patch := client.MergeFrom(r.original)
-	err2 := r.Status().Patch(r.ctx, r.workloadidentity, patch)
-	if err2 != nil {
-		return ctrl.Result{Requeue: errors.IsConflict(err2)}, nil
-	}
-	if requeue {
-		return ctrl.Result{Requeue: true}, err
-	}
-	return ctrl.Result{}, err
+	return ctrl.Result{}, r.Status().Patch(r.ctx, r.workloadidentity, client.MergeFrom(r.original))
 }
 
-func (r *WorkloadidentityReconciler) updateResourceStatus(resource *wi.AzureWorkloadIdentityResource) {
+func (r *WorkloadidentityReconciler) updateResourceStatus(resource *wi.AzureWorkloadIdentityResource) error {
 	if resource == nil {
-		return
+		return nil
 	}
 
 	for i, existing := range r.workloadidentity.Status.AzureResourcesCreated {
 		if existing.ID != "" && existing.ID == resource.ID {
 			r.workloadidentity.Status.AzureResourcesCreated[i] = *resource
 			r.workloadidentity.Status.ObservedGeneration = r.workloadidentity.Generation
-			return
+			return nil
 		}
 	}
 
 	r.workloadidentity.Status.AzureResourcesCreated = append(r.workloadidentity.Status.AzureResourcesCreated, *resource)
 	r.workloadidentity.Status.ObservedGeneration = r.workloadidentity.Generation
+
+	return r.Status().Patch(r.ctx, r.workloadidentity, client.MergeFrom(r.original))
 }
 
 func (r *WorkloadidentityReconciler) updateWorkloadidentityCondition(conditionType wi.WorkloadIdentityConditionType, status metav1.ConditionStatus, reason string, message string) {
