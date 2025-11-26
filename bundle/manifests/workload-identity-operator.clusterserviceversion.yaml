@@ -2,16 +2,153 @@ apiVersion: operators.coreos.com/v1alpha1
 kind: ClusterServiceVersion
 metadata:
   annotations:
-    alm-examples: '[]'
+    alm-examples: |-
+      [
+        {
+          "apiVersion": "workloadidentity.stakater.com/v1alpha1",
+          "kind": "Issuer",
+          "metadata": {
+            "name": "example-issuer",
+            "namespace": "workload-identity-operator"
+          },
+          "spec": {
+            "blobContainerName": "oidc",
+            "credential": {
+              "secretCredential": {
+                "secretName": "azure-credential"
+              }
+            },
+            "deletionPolicy": "remove",
+            "location": "swedencentral",
+            "resourceGroup": "workload-identity-operator",
+            "serviceAccountSigningSecret": {
+              "keyMappings": {
+                "SERVICE_ACCOUNT_SIGNING_KEY": "service-account.key"
+              },
+              "namespace": "openshift-kube-apiserver",
+              "secretName": "bound-service-account-signing-key"
+            },
+            "storageAccountName": "wiissuer"
+          }
+        },
+        {
+          "apiVersion": "workloadidentity.stakater.com/v1alpha1",
+          "kind": "Workloadidentity",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "kustomize",
+              "app.kubernetes.io/name": "workload-identity-operator"
+            },
+            "name": "workloadidentity-sample"
+          },
+          "spec": {
+            "credential": {
+              "secretCredential": {
+                "secretName": "azure-credential"
+              }
+            },
+            "deletionPolicy": "remove",
+            "issuerRef": {
+              "name": "example-issuer",
+              "namespace": "workload-identity-operator"
+            },
+            "location": "swedencentral",
+            "permissions": [
+              {
+                "description": "Allow creation and management of Key Vaults",
+                "name": "keyvault-contributor",
+                "roleDefinitionId": "/subscriptions/{{ .AZ_SUBSCRIPTION_ID }}/providers/Microsoft.Authorization/roleDefinitions/f25e0fa2-a7c8-4377-a976-54943a77a395",
+                "scope": "/subscriptions/{{ .AZ_SUBSCRIPTION_ID }}/resourceGroups/{{ .AZ_RESOURCE_GROUP }}",
+                "templateDataSources": {
+                  "secrets": [
+                    {
+                      "keys": [
+                        "AZ_SUBSCRIPTION_ID",
+                        "AZ_RESOURCE_GROUP"
+                      ],
+                      "name": "aso-secrets"
+                    }
+                  ]
+                }
+              }
+            ],
+            "resourceGroup": "workload-identity-operator",
+            "serviceAccountName": "workload-identity-sa",
+            "targetNamespace": "workload-identity-operator"
+          }
+        },
+        {
+          "apiVersion": "workloadidentity.stakater.com/v1alpha1",
+          "kind": "Workloadidentity",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "kustomize",
+              "app.kubernetes.io/name": "workload-identity-operator"
+            },
+            "name": "workloadidentity-secret-sample"
+          },
+          "spec": {
+            "credential": {
+              "secretCredential": {
+                "keyMappings": {
+                  "AZURE_CLIENT_ID": "client-id",
+                  "AZURE_CLIENT_SECRET": "client-secret",
+                  "AZURE_SUBSCRIPTION_ID": "subscription-id",
+                  "AZURE_TENANT_ID": "tenant-id"
+                },
+                "secretName": "azure-credentials"
+              }
+            },
+            "deletionPolicy": "keep",
+            "issuerRef": {
+              "name": "azure-issuer",
+              "namespace": "workload-identity-operator"
+            },
+            "location": "swedencentral",
+            "permissions": [
+              {
+                "description": "Full management of the ASO-created resource group",
+                "name": "resource-group-contributor",
+                "roleDefinitionId": "/subscriptions/{subscription-id}/providers/Microsoft.Authorization/roleDefinitions/b24988ac-6180-42a0-ab88-20f7382dd24c",
+                "scope": "/subscriptions/{{ .SUBSCRIPTION_ID }}/resourceGroups/{{ .RESOURCE_GROUP_ID }}",
+                "templateDataSources": {
+                  "secrets": [
+                    {
+                      "keys": [
+                        "resource-group-name"
+                      ],
+                      "name": "aso-secrets"
+                    }
+                  ]
+                }
+              }
+            ],
+            "resourceGroup": "workload-identity-operator",
+            "serviceAccountName": "workload-identity-sa",
+            "targetNamespace": "workload-identity-operator"
+          }
+        }
+      ]
     capabilities: Basic Install
-    createdAt: "2025-10-21T17:48:01Z"
+    createdAt: "2025-11-26T11:20:31Z"
     operators.operatorframework.io/builder: operator-sdk-v1.41.1
     operators.operatorframework.io/project_layout: go.kubebuilder.io/v4
   name: workload-identity-operator.v0.0.1
   namespace: placeholder
 spec:
   apiservicedefinitions: {}
-  customresourcedefinitions: {}
+  customresourcedefinitions:
+    owned:
+    - description: Issuer is the Schema for the issuers API.
+      displayName: Issuer
+      kind: Issuer
+      name: issuers.workloadidentity.stakater.com
+      version: v1alpha1
+    - description: Workloadidentity is the Schema for the workloadidentities API.
+      displayName: Workloadidentity
+      kind: Workloadidentity
+      name: workloadidentities.workloadidentity.stakater.com
+      version: v1alpha1
   description: workload-identity-operator operator
   displayName: workload-identity-operator
   icon:
@@ -19,7 +156,182 @@ spec:
     mediatype: ""
   install:
     spec:
-      deployments: []
+      clusterPermissions:
+      - rules:
+        - apiGroups:
+          - ""
+          resources:
+          - configmaps
+          - secrets
+          verbs:
+          - get
+          - list
+          - watch
+        - apiGroups:
+          - ""
+          resources:
+          - serviceaccounts
+          verbs:
+          - create
+          - get
+          - list
+          - patch
+          - update
+          - watch
+        - apiGroups:
+          - config.openshift.io
+          resources:
+          - authentications
+          verbs:
+          - get
+          - list
+          - patch
+          - update
+          - watch
+        - apiGroups:
+          - config.openshift.io
+          resources:
+          - authentications/status
+          verbs:
+          - get
+          - patch
+          - update
+        - apiGroups:
+          - workloadidentity.stakater.com
+          resources:
+          - issuers
+          - workloadidentities
+          verbs:
+          - create
+          - delete
+          - get
+          - list
+          - patch
+          - update
+          - watch
+        - apiGroups:
+          - workloadidentity.stakater.com
+          resources:
+          - issuers/finalizers
+          - workloadidentities/finalizers
+          verbs:
+          - update
+        - apiGroups:
+          - workloadidentity.stakater.com
+          resources:
+          - issuers/status
+          - workloadidentities/status
+          verbs:
+          - get
+          - patch
+          - update
+        - apiGroups:
+          - authentication.k8s.io
+          resources:
+          - tokenreviews
+          verbs:
+          - create
+        - apiGroups:
+          - authorization.k8s.io
+          resources:
+          - subjectaccessreviews
+          verbs:
+          - create
+        serviceAccountName: workload-identity-operator-controller-manager
+      deployments:
+      - label:
+          app.kubernetes.io/managed-by: kustomize
+          app.kubernetes.io/name: workload-identity-operator
+          control-plane: controller-manager
+        name: workload-identity-operator-controller-manager
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app.kubernetes.io/name: workload-identity-operator
+              control-plane: controller-manager
+          strategy: {}
+          template:
+            metadata:
+              annotations:
+                kubectl.kubernetes.io/default-container: manager
+              labels:
+                app.kubernetes.io/name: workload-identity-operator
+                control-plane: controller-manager
+            spec:
+              containers:
+              - args:
+                - --metrics-bind-address=:8443
+                - --leader-elect
+                - --health-probe-bind-address=:8081
+                command:
+                - /manager
+                image: controller:latest
+                livenessProbe:
+                  httpGet:
+                    path: /healthz
+                    port: 8081
+                  initialDelaySeconds: 15
+                  periodSeconds: 20
+                name: manager
+                readinessProbe:
+                  httpGet:
+                    path: /readyz
+                    port: 8081
+                  initialDelaySeconds: 5
+                  periodSeconds: 10
+                resources:
+                  limits:
+                    cpu: 500m
+                    memory: 128Mi
+                  requests:
+                    cpu: 10m
+                    memory: 64Mi
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop:
+                    - ALL
+              securityContext:
+                runAsNonRoot: true
+                seccompProfile:
+                  type: RuntimeDefault
+              serviceAccountName: workload-identity-operator-controller-manager
+              terminationGracePeriodSeconds: 10
+      permissions:
+      - rules:
+        - apiGroups:
+          - ""
+          resources:
+          - configmaps
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - update
+          - patch
+          - delete
+        - apiGroups:
+          - coordination.k8s.io
+          resources:
+          - leases
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - update
+          - patch
+          - delete
+        - apiGroups:
+          - ""
+          resources:
+          - events
+          verbs:
+          - create
+          - patch
+        serviceAccountName: workload-identity-operator-controller-manager
     strategy: deployment
   installModes:
   - supported: false

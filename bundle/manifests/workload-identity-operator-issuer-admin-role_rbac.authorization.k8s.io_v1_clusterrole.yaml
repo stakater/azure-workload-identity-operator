@@ -1,0 +1,21 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  creationTimestamp: null
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: workload-identity-operator
+  name: workload-identity-operator-issuer-admin-role
+rules:
+- apiGroups:
+  - workloadidentity.stakater.com
+  resources:
+  - issuers
+  verbs:
+  - '*'
+- apiGroups:
+  - workloadidentity.stakater.com
+  resources:
+  - issuers/status
+  verbs:
+  - get

@@ -1,0 +1,23 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  creationTimestamp: null
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: workload-identity-operator
+  name: workload-identity-operator-workloadidentity-viewer-role
+rules:
+- apiGroups:
+  - workloadidentity.stakater.com
+  resources:
+  - workloadidentities
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - workloadidentity.stakater.com
+  resources:
+  - workloadidentities/status
+  verbs:
+  - get

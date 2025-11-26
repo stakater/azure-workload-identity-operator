@@ -8,7 +8,18 @@ metadata:
   namespace: placeholder
 spec:
   apiservicedefinitions: {}
-  customresourcedefinitions: {}
+  customresourcedefinitions:
+    owned:
+    - description: Issuer is the Schema for the issuers API.
+      displayName: Issuer
+      kind: Issuer
+      name: issuers.workloadidentity.stakater.com
+      version: v1alpha1
+    - description: Workloadidentity is the Schema for the workloadidentities API.
+      displayName: Workloadidentity
+      kind: Workloadidentity
+      name: workloadidentities.workloadidentity.stakater.com
+      version: v1alpha1
   description: workload-identity-operator operator
   displayName: workload-identity-operator
   icon:
