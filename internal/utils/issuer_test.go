@@ -41,7 +41,9 @@ var _ = Describe("Issuer Utils", func() {
 			By("Creating temporary directory for fake azwi")
 			tmpDir, err := os.MkdirTemp("", "azwi-test")
 			Expect(err).NotTo(HaveOccurred(), "Failed to create temp directory")
-			defer os.RemoveAll(tmpDir)
+			defer func() {
+				_ = os.RemoveAll(tmpDir)
+			}()
 
 			fake := filepath.Join(tmpDir, "azwi")
 
@@ -56,8 +58,11 @@ var _ = Describe("Issuer Utils", func() {
 
 			By("Setting up PATH to use fake azwi")
 			origPath := os.Getenv("PATH")
-			os.Setenv("PATH", tmpDir+string(os.PathListSeparator)+origPath)
-			defer os.Setenv("PATH", origPath)
+			err = os.Setenv("PATH", tmpDir+string(os.PathListSeparator)+origPath)
+			Expect(err).NotTo(HaveOccurred(), "Failed to set PATH")
+			defer func() {
+				_ = os.Setenv("PATH", origPath)
+			}()
 
 			By("Generating JWKS from PEM")
 			ctx := context.Background()
@@ -90,7 +95,7 @@ var _ = Describe("Issuer Utils", func() {
 			Expect(jwks).To(HaveKey("keys"), "JWKS should have 'keys' field")
 			keys, ok := jwks["keys"].([]interface{})
 			Expect(ok).To(BeTrue(), "Keys should be an array")
-			Expect(len(keys)).To(BeNumerically(">", 0), "Should have at least one key")
+			Expect(keys).ToNot(BeEmpty(), "Should have at least one key")
 
 			// Validate the first key has required fields
 			key, ok := keys[0].(map[string]interface{})

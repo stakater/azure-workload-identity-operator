@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	. "github.com/onsi/ginkgo/v2"
+	"github.com/onsi/ginkgo"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -25,7 +25,7 @@ type LocalClusterSetup struct {
 
 // SetupLocalCluster creates a local Kubernetes cluster by calling the setup script
 func SetupLocalCluster(clusterName string) (*LocalClusterSetup, error) {
-	By("Setting up local cluster with Azure issuer environment")
+	ginkgo.By("Setting up local cluster with Azure issuer environment")
 
 	// Find project root
 	projectRoot, err := findProjectRoot()
@@ -35,7 +35,7 @@ func SetupLocalCluster(clusterName string) (*LocalClusterSetup, error) {
 
 	// Run the setup script
 	scriptPath := filepath.Join(projectRoot, "scripts", "setup-issuer-env.sh")
-	By(fmt.Sprintf("Running setup script: %s with cluster: %s", scriptPath, clusterName))
+	ginkgo.By(fmt.Sprintf("Running setup script: %s with cluster: %s", scriptPath, clusterName))
 
 	cmd := exec.Command("bash", scriptPath, clusterName)
 	cmd.Dir = projectRoot
@@ -96,14 +96,14 @@ func (l *LocalClusterSetup) GetClient() client.Client {
 
 // Teardown calls the teardown script
 func (l *LocalClusterSetup) Teardown() error {
-	By("Tearing down cluster and Azure resources")
+	ginkgo.By("Tearing down cluster and Azure resources")
 
 	if l.EnvFile == "" {
 		return fmt.Errorf("env file path not set")
 	}
 
 	if _, err := os.Stat(l.EnvFile); os.IsNotExist(err) {
-		By("Env file does not exist, skipping teardown")
+		ginkgo.By("Env file does not exist, skipping teardown")
 		return nil
 	}
 
@@ -122,7 +122,7 @@ func (l *LocalClusterSetup) Teardown() error {
 		return fmt.Errorf("teardown script failed: %w", err)
 	}
 
-	By("✓ Teardown complete")
+	ginkgo.By("✓ Teardown complete")
 	return nil
 }
 

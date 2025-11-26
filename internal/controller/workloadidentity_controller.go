@@ -144,7 +144,7 @@ func (r *WorkloadidentityReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	r.workloadidentity.Status.WorkloadIdentityId = *response.ID
 	err = r.updateResourceStatus(&wi.AzureWorkloadIdentityResource{
 		ID:   *response.ID,
-		Name: *response.Identity.Name,
+		Name: *response.Name,
 		Type: "WorkloadIdentity",
 	})
 	if err != nil {
@@ -177,7 +177,7 @@ func (r *WorkloadidentityReconciler) Reconcile(ctx context.Context, req ctrl.Req
 
 	// Create service account
 	r.log.Info("Ensuring service account")
-	clientID := *response.Identity.Properties.ClientID
+	clientID := *response.Properties.ClientID
 	tenantID := azureCredential.Credential.TenantID
 	err = r.ensureWIServiceAccount(r.ctx, clientID, tenantID)
 	if err != nil {
@@ -318,7 +318,7 @@ func (r *WorkloadidentityReconciler) deleteWIServiceAccount(ctx context.Context)
 	}
 
 	// Check if service account exists
-	err := r.Client.Get(ctx, types.NamespacedName{
+	err := r.Get(ctx, types.NamespacedName{
 		Name:      serviceAccount.Name,
 		Namespace: serviceAccount.Namespace,
 	}, serviceAccount)
@@ -351,7 +351,7 @@ func (r *WorkloadidentityReconciler) deleteWIServiceAccount(ctx context.Context)
 
 	// Delete the service account
 	r.log.Info("Deleting service account", "namespace", serviceAccount.Namespace, "name", serviceAccount.Name)
-	if err := r.Client.Delete(ctx, serviceAccount); err != nil {
+	if err := r.Delete(ctx, serviceAccount); err != nil {
 		if errors.IsNotFound(err) {
 			// Already deleted, nothing to do
 			return nil
@@ -384,28 +384,28 @@ func (r *WorkloadidentityReconciler) findWorkloadidentitiesForSecret(ctx context
 	discoveryEnabled := isDiscoveryEnabled(typedSecret.GetLabels())
 
 	var requests []reconcile.Request
-	for _, wi := range wiList.Items {
-		if !(discoveryEnabled || wi.Namespace == secretNamespace) {
+	for _, workloadIdentity := range wiList.Items {
+		if !discoveryEnabled && workloadIdentity.Namespace != secretNamespace {
 			continue
 		}
 
 		// Check if the workloadidentity references this secret
-		if wi.Spec.Credential.SecretCredential != nil &&
-			wi.Spec.Credential.SecretCredential.SecretName == secretName {
+		if workloadIdentity.Spec.Credential.SecretCredential != nil &&
+			workloadIdentity.Spec.Credential.SecretCredential.SecretName == secretName {
 			requests = append(requests, reconcile.Request{
 				NamespacedName: client.ObjectKey{
-					Name:      wi.Name,
-					Namespace: wi.Namespace,
+					Name:      workloadIdentity.Name,
+					Namespace: workloadIdentity.Namespace,
 				},
 			})
 			continue
 		}
 
-		if secretReferencedInPermissions(secretName, wi.Spec.Permissions) {
+		if secretReferencedInPermissions(secretName, workloadIdentity.Spec.Permissions) {
 			requests = append(requests, reconcile.Request{
 				NamespacedName: client.ObjectKey{
-					Name:      wi.Name,
-					Namespace: wi.Namespace,
+					Name:      workloadIdentity.Name,
+					Namespace: workloadIdentity.Namespace,
 				},
 			})
 			continue
@@ -435,16 +435,16 @@ func (r *WorkloadidentityReconciler) findWorkloadidentitiesForConfigMap(ctx cont
 	discoveryEnabled := isDiscoveryEnabled(typedConfigMap.GetLabels())
 
 	var requests []reconcile.Request
-	for _, wi := range wiList.Items {
-		if !(discoveryEnabled || wi.Namespace == configMapNamespace) {
+	for _, workloadIdentity := range wiList.Items {
+		if !discoveryEnabled && workloadIdentity.Namespace != configMapNamespace {
 			continue
 		}
 
-		if configMapReferencedInPermissions(configMapName, wi.Spec.Permissions) {
+		if configMapReferencedInPermissions(configMapName, workloadIdentity.Spec.Permissions) {
 			requests = append(requests, reconcile.Request{
 				NamespacedName: client.ObjectKey{
-					Name:      wi.Name,
-					Namespace: wi.Namespace,
+					Name:      workloadIdentity.Name,
+					Namespace: workloadIdentity.Namespace,
 				},
 			})
 		}
@@ -534,16 +534,16 @@ func (r *WorkloadidentityReconciler) findWorkloadidentitiesForServiceAccount(ctx
 	}
 
 	var requests []reconcile.Request
-	for _, wi := range wiList.Items {
+	for _, workloadIdentity := range wiList.Items {
 		// Check if the workloadidentity references this service account for credential
 		// (ServiceAccount in same namespace as Workloadidentity)
-		if wi.Spec.Credential.ServiceAccountCredential != nil &&
-			wi.Spec.Credential.ServiceAccountCredential.ServiceAccountName == serviceAccount.GetName() &&
-			wi.Namespace == serviceAccount.GetNamespace() {
+		if workloadIdentity.Spec.Credential.ServiceAccountCredential != nil &&
+			workloadIdentity.Spec.Credential.ServiceAccountCredential.ServiceAccountName == serviceAccount.GetName() &&
+			workloadIdentity.Namespace == serviceAccount.GetNamespace() {
 			requests = append(requests, reconcile.Request{
 				NamespacedName: client.ObjectKey{
-					Name:      wi.Name,
-					Namespace: wi.Namespace,
+					Name:      workloadIdentity.Name,
+					Namespace: workloadIdentity.Namespace,
 				},
 			})
 			continue
@@ -555,11 +555,11 @@ func (r *WorkloadidentityReconciler) findWorkloadidentitiesForServiceAccount(ctx
 		if ok && hasWorkloadIdentityLabels(sa) {
 			ownerName := sa.Labels[workloadIdentityOwnerNameLabelKey]
 			ownerNamespace := sa.Labels[workloadIdentityOwnerNamespaceLabelKey]
-			if ownerName == wi.Name && ownerNamespace == wi.Namespace {
+			if ownerName == workloadIdentity.Name && ownerNamespace == workloadIdentity.Namespace {
 				requests = append(requests, reconcile.Request{
 					NamespacedName: client.ObjectKey{
-						Name:      wi.Name,
-						Namespace: wi.Namespace,
+						Name:      workloadIdentity.Name,
+						Namespace: workloadIdentity.Namespace,
 					},
 				})
 			}
@@ -583,20 +583,20 @@ func (r *WorkloadidentityReconciler) findWorkloadidentitiesForIssuer(ctx context
 	var requests []reconcile.Request
 	issuerNamespace := issuer.GetNamespace()
 
-	for _, wi := range wiList.Items {
+	for _, workloadIdentity := range wiList.Items {
 		// Check if the workloadidentity references this issuer
 		// If issuerRef.namespace is empty, it means same namespace as Workloadidentity
-		refNamespace := wi.Spec.IssuerRef.Namespace
+		refNamespace := workloadIdentity.Spec.IssuerRef.Namespace
 		if refNamespace == "" {
-			refNamespace = wi.Namespace
+			refNamespace = workloadIdentity.Namespace
 		}
 
-		if wi.Spec.IssuerRef.Name == issuer.GetName() &&
+		if workloadIdentity.Spec.IssuerRef.Name == issuer.GetName() &&
 			refNamespace == issuerNamespace {
 			requests = append(requests, reconcile.Request{
 				NamespacedName: client.ObjectKey{
-					Name:      wi.Name,
-					Namespace: wi.Namespace,
+					Name:      workloadIdentity.Name,
+					Namespace: workloadIdentity.Namespace,
 				},
 			})
 		}

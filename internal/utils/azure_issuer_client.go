@@ -221,7 +221,7 @@ func (c *AzureIssuerClient) uploadFileToBlob(ctx context.Context, filePath strin
 		return fmt.Errorf("failed to create shared key credential: %w", err)
 	}
 
-	client, err := azblob.NewClientWithSharedKeyCredential(blobServiceURL, credential, nil)
+	blobClient, err := azblob.NewClientWithSharedKeyCredential(blobServiceURL, credential, nil)
 	if err != nil {
 		return fmt.Errorf("failed to create blob client: %w", err)
 	}
@@ -233,7 +233,7 @@ func (c *AzureIssuerClient) uploadFileToBlob(ctx context.Context, filePath strin
 			BlobContentType: &contentType,
 		},
 	}
-	_, err = client.UploadBuffer(ctx, c.getBlobContainerName(), filePath, content, opts)
+	_, err = blobClient.UploadBuffer(ctx, c.getBlobContainerName(), filePath, content, opts)
 	if err != nil {
 		return fmt.Errorf("failed to upload content to blob %s: %w", filePath, err)
 	}

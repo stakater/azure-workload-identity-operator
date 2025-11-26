@@ -140,7 +140,7 @@ func GetUsedByObjects(tags map[string]*string) []string {
 
 	// Parse comma-separated list
 	usedByList := strings.Split(usedBy, ",")
-	var result []string
+	result := make([]string, 0, len(usedByList))
 	for _, item := range usedByList {
 		result = append(result, strings.TrimSpace(item))
 	}
@@ -163,7 +163,7 @@ func parseUsedByList(usedBy string) []string {
 	}
 
 	usedByList := strings.Split(usedBy, ",")
-	var result []string
+	result := make([]string, 0, len(usedByList))
 	for _, item := range usedByList {
 		result = append(result, strings.TrimSpace(item))
 	}

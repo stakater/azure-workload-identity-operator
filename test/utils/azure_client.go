@@ -213,7 +213,10 @@ func parseEnvFile(envFile string) (map[string]string, error) {
 		value := strings.TrimSpace(parts[1])
 
 		// Remove quotes if present
-		if len(value) >= 2 && ((value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'')) {
+		hasQuotes := len(value) >= 2 &&
+			((value[0] == '"' && value[len(value)-1] == '"') ||
+				(value[0] == '\'' && value[len(value)-1] == '\''))
+		if hasQuotes {
 			value = value[1 : len(value)-1]
 		}
 

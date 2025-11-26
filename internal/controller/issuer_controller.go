@@ -275,7 +275,7 @@ func (r *IssuerReconciler) findIssuersForSecret(ctx context.Context, secret clie
 		return []reconcile.Request{}
 	}
 
-	var requests []reconcile.Request
+	requests := make([]reconcile.Request, 0, len(issuerList.Items))
 	for _, issuer := range issuerList.Items {
 		if !issuerReferencesSecret(&issuer, typedSecret) {
 			continue

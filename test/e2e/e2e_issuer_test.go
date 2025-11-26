@@ -98,18 +98,21 @@ var _ = Describe("Issuer E2E", Ordered, func() {
 	It("should create required secrets", func() {
 		By("verifying Azure credential secret exists")
 		_, err := utils.RunCmd("kubectl", "get", "secret", credentialSecretName, "-n", issuerNamespace)
-		Expect(err).NotTo(HaveOccurred(), "Azure credential secret '%s' not found in namespace '%s'", credentialSecretName, issuerNamespace)
+		Expect(err).NotTo(HaveOccurred(),
+			"Azure credential secret '%s' not found in namespace '%s'", credentialSecretName, issuerNamespace)
 
 		By("verifying signing key secret exists")
 		_, err = utils.RunCmd("kubectl", "get", "secret", signingKeySecretName, "-n", issuerNamespace)
-		Expect(err).NotTo(HaveOccurred(), "Signing key secret '%s' not found in namespace '%s'", signingKeySecretName, issuerNamespace)
+		Expect(err).NotTo(HaveOccurred(),
+			"Signing key secret '%s' not found in namespace '%s'", signingKeySecretName, issuerNamespace)
 
 		By("verifying issuer exists")
 		_, err = utils.RunCmd("kubectl", "get", "issuer", issuerName, "-n", issuerNamespace)
 		Expect(err).NotTo(HaveOccurred(), "Issuer '%s' not found in namespace '%s'", issuerName, issuerNamespace)
 
 		By("verifying issuer status")
-		_, err = utils.RunCmd("kubectl", "get", "issuer", issuerName, "-n", issuerNamespace, "-o", "jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'")
+		jsonPath := "jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'"
+		_, err = utils.RunCmd("kubectl", "get", "issuer", issuerName, "-n", issuerNamespace, "-o", jsonPath)
 		Expect(err).NotTo(HaveOccurred(), "Failed to get issuer status")
 	})
 })

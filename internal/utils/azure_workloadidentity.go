@@ -191,7 +191,7 @@ func (c *AzureWorkloadIdentityClient) EnsurePermissions(ctx context.Context, k8s
 		return nil, err
 	}
 
-	var newRoleAssignments []*armauthorization.RoleAssignment
+	newRoleAssignments := make([]*armauthorization.RoleAssignment, 0, len(c.workloadIdentity.Spec.Permissions))
 	for _, permission := range c.workloadIdentity.Spec.Permissions {
 		roleAssignment, err := c.ensurePermission(ctx, k8sClient, permission)
 		if err != nil {

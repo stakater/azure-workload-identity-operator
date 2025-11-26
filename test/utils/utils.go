@@ -133,7 +133,7 @@ func RunCmd(name string, args ...string) (string, error) {
 	err := cmd.Run()
 	output := outBuf.String() + errBuf.String()
 	if err != nil {
-		fmt.Fprintf(os.Stdout, "%s", output)
+		_, _ = fmt.Fprintf(os.Stdout, "%s", output)
 	}
 	return output, err
 }
@@ -202,7 +202,7 @@ func DeployTemplateFile(path string, data map[string]string) (string, error) {
 	if err := cmd.Run(); err != nil {
 		output := outBuf.String() + errBuf.String()
 		// Print output for debugging and return error with context
-		fmt.Fprintf(os.Stdout, "%s", output)
+		_, _ = fmt.Fprintf(os.Stdout, "%s", output)
 		return output, err
 	}
 	return outBuf.String(), nil
