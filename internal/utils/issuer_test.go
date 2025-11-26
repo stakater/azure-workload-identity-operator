@@ -27,8 +27,8 @@ var _ = Describe("Issuer Utils", func() {
 			By("Validating discovery document content")
 			GinkgoWriter.Printf("Discovery JSON:\n%s\n", doc)
 
-			Expect(doc).To(ContainSubstring("\"issuer\": \"https://acct.blob.core.windows.net/container/\""),
-				"issuer should be present with trailing slash")
+			Expect(doc).To(ContainSubstring("\"issuer\": \"https://acct.blob.core.windows.net/container\""),
+				"issuer should be present without trailing slash")
 			Expect(doc).To(ContainSubstring("\"jwks_uri\": \"https://acct.blob.core.windows.net/container/openid/v1/jwks\""),
 				"jwks_uri should be present and correct")
 			Expect(doc).To(ContainSubstring("\"id_token_signing_alg_values_supported\":"),
