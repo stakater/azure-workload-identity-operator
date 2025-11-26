@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -46,6 +47,7 @@ const (
 	workloadidentityFinalizer              = "workloadidentity.stakater.com/workloadidentity-finalizer"
 	workloadIdentityOwnerNameLabelKey      = "workloadidentity.stakater.com/owner-name"
 	workloadIdentityOwnerNamespaceLabelKey = "workloadidentity.stakater.com/owner-namespace"
+	workloadIdentityDiscoveryLabelKey      = "workloadidentity.stakater.com/discovery/enabled"
 )
 
 // WorkloadidentityReconciler reconciles a Workloadidentity object
@@ -111,6 +113,28 @@ func (r *WorkloadidentityReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		}
 	}
 
+	// Get Issuer to retrieve issuer URL for federated credential
+	r.log.Info("Getting Issuer for issuer URL")
+	issuer := &wi.Issuer{}
+	issuerKey := types.NamespacedName{
+		Name:      r.workloadidentity.Spec.IssuerRef.Name,
+		Namespace: r.workloadidentity.Spec.IssuerRef.Namespace,
+	}
+	if issuerKey.Namespace == "" {
+		issuerKey.Namespace = r.workloadidentity.Namespace
+	}
+	if err := r.Get(r.ctx, issuerKey, issuer); err != nil {
+		if errors.IsNotFound(err) {
+			return r.handleError(err, "IssuerNotFound", "Failed to get Issuer resource", false)
+		}
+
+		return r.handleError(err, "IssuerNotFound", "Failed to get Issuer resource", true)
+	}
+
+	if issuer.Status.IssuerURL == "" {
+		return r.handleError(fmt.Errorf("issuer URL not available"), "IssuerNotReady", "Issuer does not have issuer URL set", true)
+	}
+
 	// Ensure workload identity
 	r.log.Info("Ensuring workload identity")
 	response, err := r.azureWiClient.EnsureWorkloadIdentity(r.ctx)
@@ -123,24 +147,6 @@ func (r *WorkloadidentityReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		Name: *response.Identity.Name,
 		Type: "WorkloadIdentity",
 	})
-
-	// Get Issuer to retrieve issuer URL for federated credential
-	r.log.Info("Getting Issuer for issuer URL")
-	issuer := &wi.Issuer{}
-	issuerKey := types.NamespacedName{
-		Name:      r.workloadidentity.Spec.IssuerRef.Name,
-		Namespace: r.workloadidentity.Spec.IssuerRef.Namespace,
-	}
-	if issuerKey.Namespace == "" {
-		issuerKey.Namespace = r.workloadidentity.Namespace
-	}
-	if err := r.Get(r.ctx, issuerKey, issuer); err != nil {
-		return r.handleError(err, "IssuerNotFound", "Failed to get Issuer resource", true)
-	}
-
-	if issuer.Status.IssuerURL == "" {
-		return r.handleError(fmt.Errorf("issuer URL not available"), "IssuerNotReady", "Issuer does not have issuer URL set", true)
-	}
 
 	// Ensure federated identity credential
 	r.log.Info("Ensuring federated identity credential")
@@ -369,6 +375,12 @@ func (r *WorkloadidentityReconciler) deleteWIServiceAccount(ctx context.Context)
 func (r *WorkloadidentityReconciler) findWorkloadidentitiesForSecret(ctx context.Context, secret client.Object) []reconcile.Request {
 	log := logf.FromContext(ctx)
 
+	typedSecret, ok := secret.(*corev1.Secret)
+	if !ok {
+		log.Info("Received non-secret object for secret watch, skipping")
+		return []reconcile.Request{}
+	}
+
 	// List all Workloadidentities
 	wiList := &wi.WorkloadidentityList{}
 	if err := r.List(ctx, wiList); err != nil {
@@ -376,12 +388,68 @@ func (r *WorkloadidentityReconciler) findWorkloadidentitiesForSecret(ctx context
 		return []reconcile.Request{}
 	}
 
+	secretName := typedSecret.GetName()
+	secretNamespace := typedSecret.GetNamespace()
+	discoveryEnabled := isDiscoveryEnabled(typedSecret.GetLabels())
+
 	var requests []reconcile.Request
 	for _, wi := range wiList.Items {
+		if !(discoveryEnabled || wi.Namespace == secretNamespace) {
+			continue
+		}
+
 		// Check if the workloadidentity references this secret
 		if wi.Spec.Credential.SecretCredential != nil &&
-			wi.Spec.Credential.SecretCredential.SecretName == secret.GetName() &&
-			wi.Namespace == secret.GetNamespace() {
+			wi.Spec.Credential.SecretCredential.SecretName == secretName {
+			requests = append(requests, reconcile.Request{
+				NamespacedName: client.ObjectKey{
+					Name:      wi.Name,
+					Namespace: wi.Namespace,
+				},
+			})
+			continue
+		}
+
+		if secretReferencedInPermissions(secretName, wi.Spec.Permissions) {
+			requests = append(requests, reconcile.Request{
+				NamespacedName: client.ObjectKey{
+					Name:      wi.Name,
+					Namespace: wi.Namespace,
+				},
+			})
+			continue
+		}
+	}
+
+	return requests
+}
+
+func (r *WorkloadidentityReconciler) findWorkloadidentitiesForConfigMap(ctx context.Context, configMap client.Object) []reconcile.Request {
+	log := logf.FromContext(ctx)
+
+	typedConfigMap, ok := configMap.(*corev1.ConfigMap)
+	if !ok {
+		log.Info("Received non-configmap object for configmap watch, skipping")
+		return []reconcile.Request{}
+	}
+
+	wiList := &wi.WorkloadidentityList{}
+	if err := r.List(ctx, wiList); err != nil {
+		log.Error(err, "Failed to list Workloadidentities for configmap mapping")
+		return []reconcile.Request{}
+	}
+
+	configMapName := typedConfigMap.GetName()
+	configMapNamespace := typedConfigMap.GetNamespace()
+	discoveryEnabled := isDiscoveryEnabled(typedConfigMap.GetLabels())
+
+	var requests []reconcile.Request
+	for _, wi := range wiList.Items {
+		if !(discoveryEnabled || wi.Namespace == configMapNamespace) {
+			continue
+		}
+
+		if configMapReferencedInPermissions(configMapName, wi.Spec.Permissions) {
 			requests = append(requests, reconcile.Request{
 				NamespacedName: client.ObjectKey{
 					Name:      wi.Name,
@@ -392,6 +460,62 @@ func (r *WorkloadidentityReconciler) findWorkloadidentitiesForSecret(ctx context
 	}
 
 	return requests
+}
+
+func secretReferencedInPermissions(secretName string, permissions []wi.WorkloadIdentityPermission) bool {
+	if secretName == "" {
+		return false
+	}
+
+	for _, permission := range permissions {
+		if permission.TemplateDataSources == nil {
+			continue
+		}
+		for _, secretRef := range permission.TemplateDataSources.Secrets {
+			if secretRef.Name == secretName {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func configMapReferencedInPermissions(configMapName string, permissions []wi.WorkloadIdentityPermission) bool {
+	if configMapName == "" {
+		return false
+	}
+
+	for _, permission := range permissions {
+		if permission.TemplateDataSources == nil {
+			continue
+		}
+		for _, configMapRef := range permission.TemplateDataSources.ConfigMaps {
+			if configMapRef.Name == configMapName {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func isDiscoveryEnabled(labels map[string]string) bool {
+	if len(labels) == 0 {
+		return false
+	}
+
+	value, ok := labels[workloadIdentityDiscoveryLabelKey]
+	if !ok {
+		return false
+	}
+
+	switch strings.ToLower(value) {
+	case "true", "1", "yes", "enabled":
+		return true
+	default:
+		return false
+	}
 }
 
 // hasWorkloadIdentityLabels checks if a service account has the workload identity owner labels
@@ -551,6 +675,38 @@ func (r *WorkloadidentityReconciler) SetupWithManager(mgr ctrl.Manager) error {
 				},
 				DeleteFunc: func(e event.DeleteEvent) bool {
 					return true // Watch all secret deletions
+				},
+			}),
+		).
+		Watches(
+			&corev1.ConfigMap{},
+			handler.EnqueueRequestsFromMapFunc(r.findWorkloadidentitiesForConfigMap),
+			builder.WithPredicates(predicate.Funcs{
+				CreateFunc: func(e event.CreateEvent) bool {
+					return true
+				},
+				UpdateFunc: func(e event.UpdateEvent) bool {
+					oldConfigMap, ok := e.ObjectOld.(*corev1.ConfigMap)
+					if !ok {
+						return false
+					}
+					newConfigMap, ok := e.ObjectNew.(*corev1.ConfigMap)
+					if !ok {
+						return false
+					}
+
+					if len(oldConfigMap.Data) != len(newConfigMap.Data) {
+						return true
+					}
+					for k, v := range oldConfigMap.Data {
+						if newConfigMap.Data[k] != v {
+							return true
+						}
+					}
+					return false
+				},
+				DeleteFunc: func(e event.DeleteEvent) bool {
+					return true
 				},
 			}),
 		).

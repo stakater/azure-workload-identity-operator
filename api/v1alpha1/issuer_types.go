@@ -89,7 +89,7 @@ type IssuerStatus struct {
 	// +optional
 	// +patchMergeKey=type
 	// +patchStrategy=merge
-	Conditions []IssuerCondition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
+	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
 
 	// ObservedGeneration reflects the generation of the most recently observed Issuer
 	// +optional
@@ -98,27 +98,6 @@ type IssuerStatus struct {
 	// AzureResourcesCreated tracks the Azure resources created by this issuer
 	// +optional
 	AzureResourcesCreated []AzureIssuerResource `json:"azureResourcesCreated,omitempty"`
-}
-
-// IssuerCondition describes the state of the issuer at a certain point
-type IssuerCondition struct {
-	// Type of issuer condition
-	Type IssuerConditionType `json:"type"`
-
-	// Status of the condition, one of True, False, Unknown
-	Status metav1.ConditionStatus `json:"status"`
-
-	// Last time the condition transitioned from one status to another
-	// +optional
-	LastTransitionTime metav1.Time `json:"lastTransitionTime,omitempty"`
-
-	// The reason for the condition's last transition
-	// +optional
-	Reason string `json:"reason,omitempty"`
-
-	// A human readable message indicating details about the transition
-	// +optional
-	Message string `json:"message,omitempty"`
 }
 
 type AzureIssuerResource struct {

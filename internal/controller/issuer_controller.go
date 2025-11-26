@@ -23,6 +23,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -50,6 +51,7 @@ type IssuerReconciler struct {
 	log               logr.Logger
 	ctx               context.Context
 	issuer            *wi.Issuer
+	original          *wi.Issuer
 	azureIssuerClient *utils.AzureIssuerClient
 }
 
@@ -79,6 +81,7 @@ func (r *IssuerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		return ctrl.Result{}, err
 	}
+	r.original = r.issuer.DeepCopy()
 
 	// Handle deletion first, before creating Azure clients
 	if r.issuer.DeletionTimestamp != nil {
@@ -165,8 +168,12 @@ func (r *IssuerReconciler) HandleSuccess() (ctrl.Result, error) {
 	r.log.Info("Handling success")
 	r.updateIssuerCondition(wi.IssuerConditionReady, metav1.ConditionTrue, "", "Issuer is ready")
 
-	err := r.Status().Update(r.ctx, r.issuer)
-	return ctrl.Result{Requeue: errors.IsConflict(err)}, nil
+	patch := client.MergeFrom(r.original)
+	err := r.Status().Patch(r.ctx, r.issuer, patch)
+	if err != nil {
+		return ctrl.Result{Requeue: errors.IsConflict(err)}, nil
+	}
+	return ctrl.Result{}, nil
 }
 
 func (r *IssuerReconciler) HandleError(err error, reason string, message string, requeue bool) (ctrl.Result, error) {
@@ -174,7 +181,12 @@ func (r *IssuerReconciler) HandleError(err error, reason string, message string,
 
 	r.updateIssuerCondition(wi.IssuerConditionReady, metav1.ConditionFalse, reason, err.Error())
 
-	return ctrl.Result{Requeue: requeue}, r.Status().Update(r.ctx, r.issuer)
+	patch := client.MergeFrom(r.original)
+	err2 := r.Status().Patch(r.ctx, r.issuer, patch)
+	if err2 != nil {
+		return ctrl.Result{Requeue: errors.IsConflict(err2)}, nil
+	}
+	return ctrl.Result{Requeue: requeue}, nil
 }
 
 func (r *IssuerReconciler) updateResourceStatus(resource *wi.AzureIssuerResource) {
@@ -243,38 +255,13 @@ func (r *IssuerReconciler) handleDeletion() (ctrl.Result, error) {
 
 // updateIssuerCondition updates a condition in the issuer status
 func (r *IssuerReconciler) updateIssuerCondition(conditionType wi.IssuerConditionType, status metav1.ConditionStatus, reason, message string) {
-	now := metav1.Now()
-
-	// Find existing condition
-	conditionIndex := -1
-	for i, condition := range r.issuer.Status.Conditions {
-		if condition.Type == conditionType {
-			conditionIndex = i
-			break
-		}
-	}
-
-	newCondition := wi.IssuerCondition{
-		Type:               conditionType,
-		Status:             status,
-		LastTransitionTime: now,
-		Reason:             reason,
-		Message:            message,
-	}
-
-	if conditionIndex >= 0 {
-		// Update existing condition if status changed
-		if r.issuer.Status.Conditions[conditionIndex].Status != status {
-			r.issuer.Status.Conditions[conditionIndex] = newCondition
-		} else {
-			// Keep the old LastTransitionTime if status hasn't changed
-			r.issuer.Status.Conditions[conditionIndex].Reason = reason
-			r.issuer.Status.Conditions[conditionIndex].Message = message
-		}
-	} else {
-		// Add new condition
-		r.issuer.Status.Conditions = append(r.issuer.Status.Conditions, newCondition)
-	}
+	apimeta.SetStatusCondition(&r.issuer.Status.Conditions, metav1.Condition{
+		Type:    string(conditionType),
+		Status:  status,
+		Reason:  reason,
+		Message: message,
+	})
+	r.issuer.Status.ObservedGeneration = r.issuer.Generation
 }
 
 // findIssuersForSecret finds all Issuers that reference a specific secret
