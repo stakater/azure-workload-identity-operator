@@ -98,30 +98,33 @@ func (c *AzureWorkloadIdentityClient) DeleteFederatedIdentityCredential(ctx cont
 	return nil
 }
 
-// DeleteWorkloadIdentity deletes a workload identity
-func (c *AzureWorkloadIdentityClient) DeleteWorkloadIdentity(ctx context.Context) error {
-	// Delete federated identity credential first
+// DeleteWorkloadIdentity deletes a workload identity and all associated resources
+func (c *AzureWorkloadIdentityClient) DeleteWorkloadIdentity(ctx context.Context, k8sClient client.Client) error {
+	// Delete role assignments - use predictable names from spec
+	for _, permission := range c.workloadIdentity.Spec.Permissions {
+		roleAssignmentName := c.getRoleAssignmentName(permission.Name)
+		scope, err := c.ProcessTemplate(ctx, k8sClient, permission.Scope, permission.TemplateDataSources)
+		if err != nil {
+			// Skip if template processing fails - scope might not be available during deletion
+			continue
+		}
+		_, _ = c.roleAssignmentsClient.Delete(ctx, scope, roleAssignmentName, nil)
+	}
+
+	// Delete federated identity credential
 	// Per Microsoft documentation: federated identity credentials are NOT automatically deleted
 	// when a managed identity is deleted and must be manually removed to prevent orphaned credentials
 	// Reference: https://learn.microsoft.com/en-us/entra/identity/managed-identities-azure-resources/managed-identity-best-practice-recommendations
-	if err := c.DeleteFederatedIdentityCredential(ctx); err != nil {
-		// Continue with managed identity deletion even if federated credential deletion fails
-		// (e.g., if it doesn't exist or was already deleted)
-	}
+	_ = c.DeleteFederatedIdentityCredential(ctx)
 
-	// Check if workload identity exists before attempting deletion
-	_, err := c.GetWorkloadIdentity(ctx)
+	// Delete managed identity - handle 404 if it doesn't exist
+	_, err := c.userAssignedIdentityClient.Delete(ctx, c.workloadIdentity.Spec.ResourceGroup, c.workloadIdentity.Name, nil)
 	if err != nil {
 		var respErr *azcore.ResponseError
 		if errors.As(err, &respErr) && respErr.StatusCode == 404 {
 			// Workload identity doesn't exist, nothing to delete
 			return nil
 		}
-		return fmt.Errorf("failed to check if workload identity exists: %w", err)
-	}
-
-	_, err = c.userAssignedIdentityClient.Delete(ctx, c.workloadIdentity.Spec.ResourceGroup, c.workloadIdentity.Name, nil)
-	if err != nil {
 		return fmt.Errorf("failed to delete workload identity: %w", err)
 	}
 
@@ -149,6 +152,7 @@ func (c *AzureWorkloadIdentityClient) ensurePermission(ctx context.Context, k8sC
 		Properties: &armauthorization.RoleAssignmentProperties{
 			RoleDefinitionID: to.Ptr(roleDefinitionID),
 			PrincipalID:      to.Ptr(*wi.Properties.PrincipalID),
+			PrincipalType:    to.Ptr(armauthorization.PrincipalTypeServicePrincipal),
 			Description:      to.Ptr(c.getRoleAssignmentDescription()),
 			Scope:            to.Ptr(scope),
 		},

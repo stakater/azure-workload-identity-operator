@@ -43,7 +43,9 @@ import (
 )
 
 const (
-	workloadidentityFinalizer = "workloadidentity.stakater.com/workloadidentity-finalizer"
+	workloadidentityFinalizer              = "workloadidentity.stakater.com/workloadidentity-finalizer"
+	workloadIdentityOwnerNameLabelKey      = "workloadidentity.stakater.com/owner-name"
+	workloadIdentityOwnerNamespaceLabelKey = "workloadidentity.stakater.com/owner-namespace"
 )
 
 // WorkloadidentityReconciler reconciles a Workloadidentity object
@@ -53,6 +55,7 @@ type WorkloadidentityReconciler struct {
 	log              logr.Logger
 	ctx              context.Context
 	workloadidentity *wi.Workloadidentity
+	original         *wi.Workloadidentity
 	azureWiClient    *utils.AzureWorkloadIdentityClient
 }
 
@@ -76,6 +79,7 @@ func (r *WorkloadidentityReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		}
 		return ctrl.Result{}, err
 	}
+	r.original = r.workloadidentity.DeepCopy()
 
 	// Create Azure client credential
 	r.log.Info("Creating Azure client credential")
@@ -175,7 +179,9 @@ func (r *WorkloadidentityReconciler) handleSuccess() (ctrl.Result, error) {
 	r.log.Info("Handling success")
 
 	r.updateWorkloadidentityCondition(wi.WorkloadIdentityConditionReady, metav1.ConditionTrue, "Ready", "Workloadidentity is ready")
-	err := r.Status().Update(r.ctx, r.workloadidentity)
+
+	patch := client.MergeFrom(r.original)
+	err := r.Status().Patch(r.ctx, r.workloadidentity, patch)
 	if err != nil {
 		return ctrl.Result{Requeue: errors.IsConflict(err)}, nil
 	}
@@ -187,7 +193,9 @@ func (r *WorkloadidentityReconciler) handleError(err error, reason string, messa
 	r.log.Info("Handling error", "reason", reason, "message", detailedMessage)
 
 	r.updateWorkloadidentityCondition(wi.WorkloadIdentityConditionReady, metav1.ConditionFalse, reason, detailedMessage)
-	err2 := r.Status().Update(r.ctx, r.workloadidentity)
+
+	patch := client.MergeFrom(r.original)
+	err2 := r.Status().Patch(r.ctx, r.workloadidentity, patch)
 	if err2 != nil {
 		return ctrl.Result{Requeue: errors.IsConflict(err2)}, nil
 	}
@@ -247,7 +255,7 @@ func (r *WorkloadidentityReconciler) handleDeletion() (ctrl.Result, error) {
 		// Delete Azure resources using the existing client
 		if r.azureWiClient != nil {
 			r.log.Info("Deleting Azure workload identity resources")
-			err := r.azureWiClient.DeleteWorkloadIdentity(r.ctx)
+			err := r.azureWiClient.DeleteWorkloadIdentity(r.ctx, r.Client)
 			if err != nil {
 				r.log.Error(err, "Failed to delete Azure workload identity, will continue with finalizer removal")
 				// Continue with finalizer removal even if deletion fails
@@ -287,8 +295,8 @@ func (r *WorkloadidentityReconciler) ensureWIServiceAccount(ctx context.Context,
 			if serviceAccount.Labels == nil {
 				serviceAccount.Labels = make(map[string]string)
 			}
-			serviceAccount.Labels["workloadidentity.stakater.com/owner-name"] = r.workloadidentity.Name
-			serviceAccount.Labels["workloadidentity.stakater.com/owner-namespace"] = r.workloadidentity.Namespace
+			serviceAccount.Labels[workloadIdentityOwnerNameLabelKey] = r.workloadidentity.Name
+			serviceAccount.Labels[workloadIdentityOwnerNamespaceLabelKey] = r.workloadidentity.Namespace
 		}
 
 		// Ensure annotations are set/updated
@@ -328,8 +336,8 @@ func (r *WorkloadidentityReconciler) deleteWIServiceAccount(ctx context.Context)
 
 	// Verify it's owned by this WorkloadIdentity (check labels for cross-namespace)
 	if serviceAccount.Labels != nil {
-		ownerName := serviceAccount.Labels["workloadidentity.stakater.com/owner-name"]
-		ownerNamespace := serviceAccount.Labels["workloadidentity.stakater.com/owner-namespace"]
+		ownerName := serviceAccount.Labels[workloadIdentityOwnerNameLabelKey]
+		ownerNamespace := serviceAccount.Labels[workloadIdentityOwnerNamespaceLabelKey]
 		if ownerName != r.workloadidentity.Name || ownerNamespace != r.workloadidentity.Namespace {
 			r.log.Info("Service account is not owned by this WorkloadIdentity, skipping deletion",
 				"namespace", serviceAccount.Namespace,
@@ -386,10 +394,20 @@ func (r *WorkloadidentityReconciler) findWorkloadidentitiesForSecret(ctx context
 	return requests
 }
 
+// hasWorkloadIdentityLabels checks if a service account has the workload identity owner labels
+func hasWorkloadIdentityLabels(sa *corev1.ServiceAccount) bool {
+	if sa.Labels == nil {
+		return false
+	}
+	ownerName, hasOwnerName := sa.Labels[workloadIdentityOwnerNameLabelKey]
+	ownerNamespace, hasOwnerNamespace := sa.Labels[workloadIdentityOwnerNamespaceLabelKey]
+	return hasOwnerName && hasOwnerNamespace && ownerName != "" && ownerNamespace != ""
+}
+
 // findWorkloadidentitiesForServiceAccount finds all Workloadidentities that reference a specific service account
 // It checks for:
 // 1. ServiceAccount used for credential (in same namespace as Workloadidentity)
-// 2. ServiceAccount created by the controller (in target namespace)
+// 2. ServiceAccount created by the controller (in target namespace with owner labels)
 func (r *WorkloadidentityReconciler) findWorkloadidentitiesForServiceAccount(ctx context.Context, serviceAccount client.Object) []reconcile.Request {
 	log := logf.FromContext(ctx)
 
@@ -417,15 +435,19 @@ func (r *WorkloadidentityReconciler) findWorkloadidentitiesForServiceAccount(ctx
 		}
 
 		// Check if this is the ServiceAccount created by the controller
-		// (ServiceAccount in target namespace with the specified name)
-		if wi.Spec.ServiceAccountName == serviceAccount.GetName() &&
-			wi.Spec.TargetNamespace == serviceAccount.GetNamespace() {
-			requests = append(requests, reconcile.Request{
-				NamespacedName: client.ObjectKey{
-					Name:      wi.Name,
-					Namespace: wi.Namespace,
-				},
-			})
+		// (ServiceAccount in target namespace with owner labels matching this WorkloadIdentity)
+		sa, ok := serviceAccount.(*corev1.ServiceAccount)
+		if ok && hasWorkloadIdentityLabels(sa) {
+			ownerName := sa.Labels[workloadIdentityOwnerNameLabelKey]
+			ownerNamespace := sa.Labels[workloadIdentityOwnerNamespaceLabelKey]
+			if ownerName == wi.Name && ownerNamespace == wi.Namespace {
+				requests = append(requests, reconcile.Request{
+					NamespacedName: client.ObjectKey{
+						Name:      wi.Name,
+						Namespace: wi.Namespace,
+					},
+				})
+			}
 		}
 	}
 
@@ -537,10 +559,14 @@ func (r *WorkloadidentityReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(r.findWorkloadidentitiesForServiceAccount),
 			builder.WithPredicates(predicate.Funcs{
 				CreateFunc: func(e event.CreateEvent) bool {
-					return true // Watch all service account creations
+					sa, ok := e.Object.(*corev1.ServiceAccount)
+					if !ok {
+						return false
+					}
+					// Only watch service accounts with our labels
+					return hasWorkloadIdentityLabels(sa)
 				},
 				UpdateFunc: func(e event.UpdateEvent) bool {
-					// Reconcile if service account annotations changed (for workload identity)
 					oldSA, ok := e.ObjectOld.(*corev1.ServiceAccount)
 					if !ok {
 						return false
@@ -550,7 +576,12 @@ func (r *WorkloadidentityReconciler) SetupWithManager(mgr ctrl.Manager) error {
 						return false
 					}
 
-					// Check if annotations changed
+					// Only watch service accounts with our labels
+					if !hasWorkloadIdentityLabels(newSA) {
+						return false
+					}
+
+					// Reconcile if annotations changed (for workload identity)
 					if len(oldSA.Annotations) != len(newSA.Annotations) {
 						return true
 					}
@@ -562,7 +593,12 @@ func (r *WorkloadidentityReconciler) SetupWithManager(mgr ctrl.Manager) error {
 					return false
 				},
 				DeleteFunc: func(e event.DeleteEvent) bool {
-					return true // Watch all service account deletions
+					sa, ok := e.Object.(*corev1.ServiceAccount)
+					if !ok {
+						return false
+					}
+					// Only watch service accounts with our labels
+					return hasWorkloadIdentityLabels(sa)
 				},
 			}),
 		).
