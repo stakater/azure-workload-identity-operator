@@ -2,5 +2,5 @@ schema: olm.channel
 package: workload-identity-operator
 name: alpha
 entries:
-  - name: workload-identity-operator.v0.0.1
-    skipRange: ">=0.0.1 <0.0.1"
+  - name: workload-identity-operator.v0.0.2
+    skipRange: ">=0.0.1 <0.0.2"
