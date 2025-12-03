@@ -1,8 +1,8 @@
 package utils
 
 import (
-	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -11,8 +11,6 @@ import (
 	"encoding/pem"
 	"fmt"
 	"math/big"
-	"os"
-	"os/exec"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -41,54 +39,74 @@ type JWK struct {
 	E   string `json:"e,omitempty"` // RSA exponent
 }
 
-// ExtractPublicKeyFromPrivateKey extracts the public key from a private key PEM using OpenSSL.
+// ExtractPublicKeyFromPrivateKey extracts the public key from a private key PEM using native Go crypto libraries.
 // Accepts RSA or EC private keys in PEM format and returns the public key in PEM format.
+// This implementation does not require external tools like openssl, making it suitable for containerized environments.
 func ExtractPublicKeyFromPrivateKey(ctx context.Context, privateKeyPEM string) (string, error) {
 	if strings.TrimSpace(privateKeyPEM) == "" {
 		return "", fmt.Errorf("privateKeyPEM is required")
 	}
 
-	// Create temp file for private key
-	privFile, err := os.CreateTemp("", "private-key-*.pem")
+	// Decode the PEM block
+	block, _ := pem.Decode([]byte(privateKeyPEM))
+	if block == nil {
+		return "", fmt.Errorf("failed to decode PEM block")
+	}
+
+	var publicKey interface{}
+
+	// Parse private key based on PEM block type
+	switch block.Type {
+	case "RSA PRIVATE KEY":
+		// Parse RSA private key (PKCS1 format)
+		privateKey, err := x509.ParsePKCS1PrivateKey(block.Bytes)
+		if err != nil {
+			return "", fmt.Errorf("failed to parse RSA private key (PKCS1): %w", err)
+		}
+		publicKey = &privateKey.PublicKey
+
+	case "PRIVATE KEY":
+		// Parse PKCS8 private key (supports both RSA and EC)
+		privateKey, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if err != nil {
+			return "", fmt.Errorf("failed to parse PKCS8 private key: %w", err)
+		}
+
+		// Extract public key based on key type
+		switch key := privateKey.(type) {
+		case *rsa.PrivateKey:
+			publicKey = &key.PublicKey
+		case *ecdsa.PrivateKey:
+			publicKey = &key.PublicKey
+		default:
+			return "", fmt.Errorf("unsupported private key type in PKCS8 format: %T", key)
+		}
+
+	case "EC PRIVATE KEY":
+		// Parse EC private key (SEC1 format)
+		privateKey, err := x509.ParseECPrivateKey(block.Bytes)
+		if err != nil {
+			return "", fmt.Errorf("failed to parse EC private key (SEC1): %w", err)
+		}
+		publicKey = &privateKey.PublicKey
+
+	default:
+		return "", fmt.Errorf("unsupported PEM block type: %s (expected RSA PRIVATE KEY, PRIVATE KEY, or EC PRIVATE KEY)", block.Type)
+	}
+
+	// Marshal the public key to DER format
+	publicKeyDER, err := x509.MarshalPKIXPublicKey(publicKey)
 	if err != nil {
-		return "", fmt.Errorf("failed to create temp file for private key: %w", err)
-	}
-	privPath := privFile.Name()
-	defer func() {
-		_ = os.Remove(privPath)
-	}()
-
-	if _, err := privFile.WriteString(privateKeyPEM); err != nil {
-		_ = privFile.Close()
-		return "", fmt.Errorf("failed to write private key: %w", err)
-	}
-	if err := privFile.Close(); err != nil {
-		return "", fmt.Errorf("failed to close private key file: %w", err)
+		return "", fmt.Errorf("failed to marshal public key to DER: %w", err)
 	}
 
-	// Try RSA key first
-	cmd := exec.CommandContext(ctx, "openssl", "rsa", "-in", privPath, "-pubout")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	// Encode to PEM format
+	publicKeyPEM := pem.EncodeToMemory(&pem.Block{
+		Type:  "PUBLIC KEY",
+		Bytes: publicKeyDER,
+	})
 
-	if err := cmd.Run(); err == nil {
-		// Successfully extracted RSA public key
-		return stdout.String(), nil
-	}
-
-	// If RSA failed, try EC key
-	cmd = exec.CommandContext(ctx, "openssl", "ec", "-in", privPath, "-pubout")
-	stdout.Reset()
-	stderr.Reset()
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("failed to extract public key (tried both RSA and EC): %w, stderr: %s", err, stderr.String())
-	}
-
-	return stdout.String(), nil
+	return string(publicKeyPEM), nil
 }
 
 // GenerateJWKSJSONFromPEM accepts PEM public key content and returns JWKS JSON as text.
