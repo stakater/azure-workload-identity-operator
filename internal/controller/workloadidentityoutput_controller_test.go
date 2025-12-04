@@ -22,10 +22,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workloadidentityv1alpha1 "github.com/stakater/workload-identity-operator/api/v1alpha1"
 )
@@ -51,7 +50,16 @@ var _ = Describe("WorkloadIdentityOutput Controller", func() {
 						Name:      resourceName,
 						Namespace: "default",
 					},
-					// TODO(user): Specify other spec details if needed.
+					Spec: workloadidentityv1alpha1.WorkloadIdentityOutputSpec{
+						Source: workloadidentityv1alpha1.WorkloadIdentityOutputSource{
+							Kind: workloadidentityv1alpha1.WorkloadIdentityOutputSourceKindSecret,
+							Name: "dummy-source",
+						},
+						Target: workloadidentityv1alpha1.WorkloadIdentityOutputTarget{
+							Namespace:          "default",
+							ServiceAccountName: "dummy-sa",
+						},
+					},
 				}
 				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
 			}
