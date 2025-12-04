@@ -71,26 +71,7 @@ The operator consists of three controllers:
 - Azure credentials with appropriate permissions
 - `oc` CLI configured to access your OpenShift cluster
 
-### Using Operator Lifecycle Manager (OLM)
-
-```bash
-# Create subscription
-oc apply -f - <<EOF
-apiVersion: operators.coreos.com/v1alpha1
-kind: Subscription
-metadata:
-  name: workload-identity-operator
-  namespace: operators
-spec:
-  channel: alpha
-  name: workload-identity-operator
-  source: your-catalog-source
-  sourceNamespace: openshift-marketplace
-  installPlanApproval: Automatic
-EOF
-```
-
-### Manual Installation
+### Installation
 
 Install using OLM with CatalogSource and Subscription:
 
