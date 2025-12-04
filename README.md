@@ -92,12 +92,37 @@ EOF
 
 ### Manual Installation
 
-```bash
-# Apply CRDs
-oc apply -f config/crd/bases/
+Install using OLM with CatalogSource and Subscription:
 
-# Deploy operator
-oc apply -f config/manager/manager.yaml
+```bash
+# Create CatalogSource
+oc apply -f - <<EOF
+apiVersion: operators.coreos.com/v1alpha1
+kind: CatalogSource
+metadata:
+  name: workload-identity-operator-catalog
+  namespace: openshift-marketplace
+spec:
+  sourceType: grpc
+  image: ghcr.io/stakater/workload-identity-operator-catalog:v0.0.4
+  displayName: Workload Identity Operator
+  publisher: Stakater
+EOF
+
+# Create Subscription
+oc apply -f - <<EOF
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: workload-identity-operator
+  namespace: workload-identity-operator-system
+spec:
+  channel: alpha
+  name: workload-identity-operator
+  source: workload-identity-operator-catalog
+  sourceNamespace: openshift-marketplace
+  installPlanApproval: Automatic
+EOF
 ```
 
 ## Quick Start
