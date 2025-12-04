@@ -3,4 +3,5 @@ resources:
 - workloadidentity_v1alpha1_workloadidentity.yaml
 - workloadidentity_v1alpha1_workloadidentity_secret.yaml
 - workloadidentity_v1alpha1_issuer.yaml
+- workloadidentity_v1alpha1_workloadidentityoutput.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

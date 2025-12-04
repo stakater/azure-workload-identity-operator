@@ -19,6 +19,7 @@ rules:
   - serviceaccounts
   verbs:
   - create
+  - delete
   - get
   - list
   - patch
@@ -47,6 +48,7 @@ rules:
   resources:
   - issuers
   - workloadidentities
+  - workloadidentityoutputs
   verbs:
   - create
   - delete
@@ -60,6 +62,7 @@ rules:
   resources:
   - issuers/finalizers
   - workloadidentities/finalizers
+  - workloadidentityoutputs/finalizers
   verbs:
   - update
 - apiGroups:
@@ -67,6 +70,7 @@ rules:
   resources:
   - issuers/status
   - workloadidentities/status
+  - workloadidentityoutputs/status
   verbs:
   - get
   - patch

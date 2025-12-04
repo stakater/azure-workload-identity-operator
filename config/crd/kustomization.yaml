@@ -4,6 +4,7 @@
 resources:
 - bases/workloadidentity.stakater.com_workloadidentities.yaml
 - bases/workloadidentity.stakater.com_issuers.yaml
+- bases/workloadidentity.stakater.com_workloadidentityoutputs.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

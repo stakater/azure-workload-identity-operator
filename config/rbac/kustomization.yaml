@@ -22,6 +22,9 @@ resources:
 # default, aiding admins in cluster management. Those roles are
 # not used by the workload-identity-operator itself. You can comment the following lines
 # if you do not want those helpers be installed with your Project.
+- workloadidentityoutput_admin_role.yaml
+- workloadidentityoutput_editor_role.yaml
+- workloadidentityoutput_viewer_role.yaml
 - issuer_admin_role.yaml
 - issuer_editor_role.yaml
 - issuer_viewer_role.yaml

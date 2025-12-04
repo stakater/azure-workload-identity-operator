@@ -1,0 +1,17 @@
+apiVersion: workloadidentity.stakater.com/v1alpha1
+kind: WorkloadIdentityOutput
+metadata:
+  labels:
+  name: workloadidentityoutput-sample
+  namespace: workload-identity-operator-system
+spec:
+  # Source Secret or ConfigMap containing Azure Workload Identity data
+  # Must contain either:
+  #   - ASO standard format: AZURE_CLIENT_ID and AZURE_TENANT_ID
+  #   - camelCase format: clientId and tenantId
+  source:
+    kind: Secret
+    name: aso-wi
+  target:
+    namespace: workload-identity-operator
+    serviceAccountName: workload-identity-sa-output

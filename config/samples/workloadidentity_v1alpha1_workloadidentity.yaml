@@ -1,9 +1,6 @@
 apiVersion: workloadidentity.stakater.com/v1alpha1
 kind: Workloadidentity
 metadata:
-  labels:
-    app.kubernetes.io/name: workload-identity-operator
-    app.kubernetes.io/managed-by: kustomize
   name: workloadidentity-sample
 spec:
   # Target namespace where the service account will be created
