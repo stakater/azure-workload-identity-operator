@@ -179,7 +179,7 @@ func (c *AzureIssuerClient) UploadOIDCDocuments(ctx context.Context, k8sClient c
 	if err != nil {
 		return fmt.Errorf("failed to generate discovery document: %w", err)
 	}
-	err = c.uploadFileToBlob(ctx, ".well-known/openid_configuration", []byte(discoveryJSON))
+	err = c.uploadFileToBlob(ctx, ".well-known/openid-configuration", []byte(discoveryJSON))
 	if err != nil {
 		return fmt.Errorf("failed to upload discovery document: %w", err)
 	}
