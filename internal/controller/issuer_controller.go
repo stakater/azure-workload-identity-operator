@@ -163,10 +163,12 @@ func (r *IssuerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	r.issuer.Status.IssuerURL = r.azureIssuerClient.GetIssuerURL()
 
-	r.log.Info("Updating OpenShift authentication issuer")
-	err = utils.UpdateOpenShiftAuthenticationIssuer(ctx, r.Client, r.issuer.Status.IssuerURL)
-	if err != nil {
-		return r.HandleError(err, "OpenShiftAuthenticationIssuerUpdateFailed", "Failed to update OpenShift authentication issuer")
+	if !r.issuer.Spec.SkipOpenshiftIssuerUpdate {
+		r.log.Info("Updating OpenShift authentication issuer")
+		err = utils.UpdateOpenShiftAuthenticationIssuer(ctx, r.Client, r.issuer.Status.IssuerURL)
+		if err != nil {
+			return r.HandleError(err, "OpenShiftAuthenticationIssuerUpdateFailed", "Failed to update OpenShift authentication issuer")
+		}
 	}
 
 	r.log.Info("Reconcile success")

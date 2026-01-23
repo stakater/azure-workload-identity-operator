@@ -62,6 +62,9 @@ type IssuerSpec struct {
 	// +kubebuilder:validation:Enum=remove;keep
 	// +kubebuilder:default=keep
 	DeletionPolicy string `json:"deletionPolicy,omitempty"`
+
+	// SkipOpenshiftIssuerUpdate specifies whether to skip updating the Openshift issuer.
+	SkipOpenshiftIssuerUpdate bool `json:"skipOpenshiftIssuerUpdate,omitempty"`
 }
 
 type SecretReference struct {
